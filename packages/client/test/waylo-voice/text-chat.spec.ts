@@ -292,6 +292,20 @@ describe('sendMessage()', () => {
     expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: 'MESSAGE_FAILED' }));
   });
 
+  it('does not send again when the wait outlasts the deadline, as on a laptop that slept', async () => {
+    const chat = await liveChat();
+
+    behavior.rpc = () => Promise.reject(RpcError.builtIn('CONNECTION_TIMEOUT'));
+    const failure = wayloVoiceErrorFrom(chat.call.sendMessage('lost'));
+
+    await flush();
+    behavior.rpc = () => Promise.resolve('');
+    vi.setSystemTime(Date.now() + GIVE_UP_AFTER_MS);
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    await expect(failure).resolves.toMatchObject({ code: 'MESSAGE_FAILED' });
+    expect(sentTexts(chat)).toEqual(['lost']);
+  });
+
   it('takes a message from a listener of the first state', async () => {
     serveSession(webSessionBootstrap({ modality: 'text' }));
     const call = createCall();

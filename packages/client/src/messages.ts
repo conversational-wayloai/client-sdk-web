@@ -72,9 +72,10 @@ export class AgentCalls {
           error instanceof WayloVoiceError || FINAL_CODES.has((error as { code?: unknown }).code);
 
         if (isFinal || Date.now() + RETRY_MS >= giveUpAt) throw error;
+        await abortable(new Promise(resolve => setTimeout(resolve, RETRY_MS)), this.#signal);
+        // The wait runs long when the laptop sleeps. A try now could deliver what is reported failed.
+        if (Date.now() >= giveUpAt) throw error;
       }
-
-      await abortable(new Promise(resolve => setTimeout(resolve, RETRY_MS)), this.#signal);
     }
   }
 

@@ -1,6 +1,6 @@
 import { abortable } from './abortable.js';
 import { WayloVoiceError, type WayloVoiceErrorCode } from './errors.js';
-import { requireSession, type WebSessionBootstrap } from './session.js';
+import { requireSession, type SessionModality, type WebSessionBootstrap } from './session.js';
 
 /** Returns extra headers for the session endpoint request, such as `Authorization`. */
 export type SessionHeaders = () => Record<string, string> | Promise<Record<string, string>>;
@@ -8,6 +8,8 @@ export type SessionHeaders = () => Record<string, string> | Promise<Record<strin
 export interface SessionRequest {
   agentId: string;
   metadata?: Record<string, unknown>;
+  /** `text` starts a chat: no microphone and no audio. Default `voice`. */
+  modality?: SessionModality;
 }
 
 const SESSION_REQUEST_TIMEOUT_MS = 15_000;
@@ -20,7 +22,7 @@ const STATUS_ERROR_CODES: ReadonlyMap<number, WayloVoiceErrorCode> = new Map([
 
 async function postSession(
   endpoint: string,
-  { agentId, metadata }: SessionRequest,
+  { agentId, metadata, modality }: SessionRequest,
   headers: Record<string, string>,
   signal: AbortSignal,
 ): Promise<WebSessionBootstrap> {
@@ -29,7 +31,7 @@ async function postSession(
 
   try {
     response = await fetch(endpoint, {
-      body: JSON.stringify({ agentId, metadata }),
+      body: JSON.stringify({ agentId, metadata, modality }),
       credentials: 'same-origin',
       headers: { ...headers, 'Content-Type': 'application/json' },
       method: 'POST',
@@ -54,7 +56,17 @@ async function postSession(
     throw new WayloVoiceError('INVALID_SESSION');
   });
 
-  return requireSession(body);
+  const session = requireSession(body);
+
+  // A backend that drops `modality` creates a voice session, whose agent would wait to be spoken to.
+  if ((session.modality ?? 'voice') !== (modality ?? 'voice')) {
+    throw new WayloVoiceError(
+      'INVALID_SESSION',
+      new Error('The session has another modality; pass `modality` on to the Waylo API.'),
+    );
+  }
+
+  return session;
 }
 
 // headers() errors can quote a token; keep only a fixed message.

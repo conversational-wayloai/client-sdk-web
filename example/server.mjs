@@ -22,6 +22,8 @@ let lastSetupError;
 const FILES = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['dist/app.js', 'text/javascript; charset=utf-8'],
+  '/chat': ['public/chat.html', 'text/html; charset=utf-8'],
+  '/chat.js': ['dist/chat.js', 'text/javascript; charset=utf-8'],
   '/brand/favicon.png': ['public/brand/favicon.png', 'image/png'],
   '/brand/logo.svg': ['public/brand/logo.svg', 'image/svg+xml'],
 };
@@ -42,7 +44,7 @@ function apiErrorCode(body) {
   }
 }
 
-async function createWebSession(agentId, metadata) {
+async function createWebSession({ agentId, metadata, modality }) {
   try {
     const upstream = await fetch(`${WAYLO_API_URL}/sessions/web`, {
       method: 'POST',
@@ -50,7 +52,7 @@ async function createWebSession(agentId, metadata) {
         Authorization: `Bearer ${WAYLO_API_KEY}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ workspaceId: WORKSPACE_ID, agentId, metadata }),
+      body: JSON.stringify({ workspaceId: WORKSPACE_ID, agentId, metadata, modality }),
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
@@ -130,7 +132,8 @@ async function session(request, response) {
     !isPlainObject(body) ||
     typeof body.agentId !== 'string' ||
     body.agentId.trim() === '' ||
-    (body.metadata !== undefined && !isPlainObject(body.metadata))
+    (body.metadata !== undefined && !isPlainObject(body.metadata)) ||
+    !['text', undefined, 'voice'].includes(body.modality)
   ) {
     sendJson(response, 400, { error: 'invalid_request' });
 
@@ -143,7 +146,7 @@ async function session(request, response) {
     return;
   }
 
-  const upstream = await createWebSession(body.agentId, body.metadata);
+  const upstream = await createWebSession(body);
 
   if (upstream.error) {
     sendSetupError(response, upstream.error === 'api_timeout' ? 504 : 502, {

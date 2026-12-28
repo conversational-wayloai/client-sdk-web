@@ -1,24 +1,37 @@
 import type {
   WayloVoice,
   WayloVoiceError,
+  WayloVoiceStartOptions,
   WayloVoiceState,
   WayloVoiceTranscript,
 } from '../../src/index.js';
 
-import { lastRoom } from './fake-room.js';
-import { createCall, START } from './fake-session-endpoint.js';
+import { behavior, flush, lastRoom } from './fake-room.js';
+import { createCall, serveSession, START } from './fake-session-endpoint.js';
+import { webSessionBootstrap } from './fixtures.js';
 
-export async function activeCall() {
+export async function activeCall(options: WayloVoiceStartOptions = START) {
   const call = createCall();
   const events = record(call);
 
-  await call.start(START);
+  await call.start(options);
   const room = lastRoom();
   const agent = room.remoteParticipants.get('agent');
 
   if (!agent) throw new Error('no agent');
 
   return { agent, call, room, ...events };
+}
+
+/** A text chat whose agent has answered its first `waylo.resume`. */
+export async function activeChat() {
+  behavior.agentTracks = 0;
+  serveSession(webSessionBootstrap({ modality: 'text' }));
+  const chat = await activeCall({ ...START, modality: 'text' });
+
+  await flush();
+
+  return chat;
 }
 
 export function record(call: WayloVoice) {

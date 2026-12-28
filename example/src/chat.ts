@@ -1,0 +1,122 @@
+import {
+  WayloVoice,
+  type WayloVoiceStage,
+  type WayloVoiceState,
+  type WayloVoiceTranscript,
+} from '@waylovoice/client';
+import { DeepChat } from 'deep-chat';
+
+const STATUS: Record<WayloVoiceStage, string> = {
+  connecting: 'Connecting…',
+  ended: 'Chat ended',
+  idle: '',
+  joining: 'The agent is joining…',
+  listening: 'Your turn',
+  preparing: 'The agent is joining…',
+  reconnecting: 'Reconnecting…',
+  speaking: 'The agent is writing…',
+  thinking: 'The agent is thinking…',
+};
+
+interface MessageBody {
+  messages: { text?: string }[];
+}
+
+const toggle = document.querySelector<HTMLButtonElement>('#toggle')!;
+const statusText = document.querySelector<HTMLElement>('#status')!;
+const problem = document.querySelector<HTMLElement>('#problem')!;
+const box = document.querySelector<HTMLElement>('#chat')!;
+let wayloVoice: WayloVoice | undefined;
+
+function createDeepChat(onMessage: (text: string) => void): DeepChat {
+  const chat = new DeepChat();
+
+  chat.style.width = '100%';
+  chat.style.height = '28rem';
+  chat.style.borderRadius = '0.5rem';
+  // Deep Chat's websocket mode: a reply can come at any time, not only right after a message.
+  chat.connect = {
+    handler: (_body, signals) => {
+      const listener = ({ messages }: MessageBody) => onMessage(messages[0]?.text ?? '');
+
+      Object.assign(signals.newUserMessage, { listener });
+      signals.onOpen();
+    },
+    websocket: true,
+  };
+
+  return chat;
+}
+
+function isLive(state: WayloVoiceState | undefined): boolean {
+  return state !== undefined && state.connection !== 'idle' && !state.end;
+}
+
+function render(state: WayloVoiceState): void {
+  toggle.textContent = isLive(state) ? 'End chat' : 'Start chat';
+  statusText.textContent = state.end?.reason
+    ? `${STATUS.ended} (${state.end.reason})`
+    : STATUS[state.stage];
+}
+
+/** Makes Deep Chat show these lines: it has one method to add a message and one to change it. */
+function show(chat: DeepChat, lines: readonly WayloVoiceTranscript[]): void {
+  const wanted = lines.map(({ failed, speaker, text }) => ({
+    role: speaker === 'agent' ? 'ai' : 'user',
+    text: failed ? `${text}\n\n_Not delivered_` : text,
+  }));
+
+  // Deep Chat can't move a message. A line that belongs before another needs a fresh list.
+  if (chat.getMessages().some(({ role }, index) => role !== wanted[index]?.role)) {
+    chat.clearMessages();
+  }
+
+  const shown = chat.getMessages();
+
+  for (const [index, message] of wanted.entries()) {
+    if (index >= shown.length) chat.addMessage(message);
+    else if (shown[index]?.text !== message.text) chat.updateMessage(message, index);
+  }
+}
+
+// The SDK sends a line again as it grows, so keep the latest of each id.
+function sortedLines(lines: ReadonlyMap<string, WayloVoiceTranscript>) {
+  return [...lines.values()].sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
+}
+
+async function startChat(): Promise<void> {
+  const lines = new Map<string, WayloVoiceTranscript>();
+  const call = new WayloVoice({ sessionEndpoint: '/api/waylo/session' });
+  const chat = createDeepChat(text => {
+    call.sendMessage(text).catch((error: Error) => {
+      problem.textContent = error.message;
+    });
+  });
+
+  wayloVoice = call;
+  problem.textContent = '';
+  box.replaceChildren(chat);
+  call.on('state', render);
+  call.on('transcript', line => {
+    lines.set(line.id, line);
+    show(chat, sortedLines(lines));
+  });
+
+  const response = await fetch('/api/example/agent');
+  const { agentId } = await response.json();
+
+  await call.start({ agentId, modality: 'text' });
+}
+
+toggle.addEventListener('click', () => {
+  if (isLive(wayloVoice?.getState())) {
+    wayloVoice?.stop();
+
+    return;
+  }
+
+  // A failed start also ends in `state.end`, whose reason render() shows.
+  startChat().catch((error: Error) => {
+    problem.textContent = error.message;
+  });
+});

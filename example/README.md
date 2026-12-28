@@ -1,6 +1,6 @@
 # Waylo voice example
 
-A minimal web page that talks to a Waylo voice agent with `@waylovoice/client`. A small Node server keeps your API key and serves the session endpoint `POST /api/waylo/session`. The page creates one `WayloVoice` per call and starts it with the agent id; the SDK fetches the session itself.
+A minimal web page that talks to a Waylo voice agent with `@waylovoice/client`, and a second page that chats with it in writing. A small Node server keeps your API key and serves the session endpoint `POST /api/waylo/session`. The page creates one `WayloVoice` per call and starts it with the agent id; the SDK fetches the session itself.
 
 It is a workspace member and uses the SDK through `workspace:*`. `pnpm test:pack` installs the packed tarball into a temporary copy of it to prove a real install works.
 
@@ -61,7 +61,18 @@ While editing `src/main.ts`, run `pnpm dev:example` in a second terminal to rebu
 5. Once the agent is heard, **Start-up time** at the bottom shows how long that took after **Talk**, with each step as a bar on one timeline; steps can overlap. **Turn on mic** is the browser opening the microphone, from **Talk**, with the permission prompt; **Join call** ends once your audio is live in the call.
 6. Click **Hang up** (or say goodbye and let the agent end the call). A summary shows how the call ended, its length and the session id, and the microphone indicator turns off.
 
-The event log at the bottom numbers each call, so a late event from an old call would stand out.
+### Text chat
+
+Open http://127.0.0.1:5190/chat. It connects the SDK to [Deep Chat](https://deepchat.dev), a chat component made by someone else, using only the SDK's public methods and events.
+
+1. Click **Start chat**. The agent's greeting appears. The browser never asks for the microphone.
+2. Type a message. The status shows **The agent is thinking…**, then **The agent is writing…** as the reply grows.
+3. Turn Wi-Fi off, send a message and turn it on again. The message is delivered once and the reply follows.
+4. Click **End chat**, or say goodbye. The status shows how the chat ended.
+
+To use another chat UI, replace `createDeepChat()` and `show()` in `src/chat.ts`.
+
+The event log on the voice page numbers each call, so a late event from an old call would stand out.
 
 ## How the server works
 
@@ -79,7 +90,7 @@ Errors from the session endpoint (`POST /api/waylo/session`):
 
 | Status | Error | What to do |
 | --- | --- | --- |
-| 400 | `invalid_request` | Send a JSON object with `agentId` and, optionally, a `metadata` object. |
+| 400 | `invalid_request` | Send a JSON object with `agentId` and, optionally, a `metadata` object and a `modality` of `voice` or `text`. |
 | 403 | `access_denied` | The page asked for an agent other than `AGENT_ID`. |
 | 415 | `json_required` | Send `Content-Type: application/json`. |
 | 429 | `api_error` | The Waylo API is rate limiting. Wait and try again. |
@@ -115,6 +126,7 @@ Errors from the SDK (`WayloVoiceError.code`):
 | `AGENT_LEFT` | The agent left the call without ending it. Click **Talk** to start a new one. |
 | `AGENT_ERROR` | The agent hit an error and ended the call. `state.end.reason` says why, e.g. `worker_error`, or `brain_error` when the agent's own bot failed to reply. |
 | `TRANSCRIPT_FAILED` | One caption line could not be read. The call goes on. |
+| `MESSAGE_FAILED` | A typed message didn't reach the agent: the chat had ended, the agent refused it, or there was no answer for a minute. Send it again while the chat is open. |
 | `CANCELLED` | The call was stopped while it was starting. |
 | `ALREADY_STARTED` | Each `WayloVoice` starts once. Create a new `WayloVoice` for each call. |
 
@@ -124,7 +136,8 @@ Errors from the SDK (`WayloVoiceError.code`):
 | --- | --- |
 | `server.mjs` | Your backend: `GET /api/example/agent` and the session endpoint `POST /api/waylo/session`. |
 | `src/main.ts` | Your page code: starts and stops the call, shows its state and captions, and wires the controls. |
-| `public/index.html` | The page markup. |
+| `src/chat.ts` | The text chat: connects the SDK to Deep Chat. |
+| `public/index.html`, `public/chat.html` | The page markup. |
 | `public/brand/` | Waylo logo and favicon, copied from the dashboard. |
 
 ## Security

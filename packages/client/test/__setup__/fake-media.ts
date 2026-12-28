@@ -20,6 +20,12 @@ export const fakeNetwork = {
   received: new Map<string, number>(),
 };
 
+export interface RpcCall {
+  destinationIdentity: string;
+  method: string;
+  payload: string;
+}
+
 function statsReport(transportId: string) {
   return vi.fn(async () => {
     const bytesReceived =
@@ -86,9 +92,12 @@ export function createAudioTrack() {
 export function createLocalParticipant(
   enableMicrophone: (deviceId: string) => Promise<boolean | void>,
   onPublished: (deviceId: string) => void = () => undefined,
+  performRpc: (call: RpcCall) => Promise<string> = () => Promise.resolve(''),
 ) {
   const participant = {
     identity: 'user-session-1',
+    permissions: { canPublishData: true },
+    performRpc: vi.fn((call: RpcCall) => performRpc(call)),
     microphone: undefined as { track: FakeLocalTrack } | undefined,
     microphoneTracks: [] as FakeLocalTrack[],
     getTrackPublication: (source: string) =>

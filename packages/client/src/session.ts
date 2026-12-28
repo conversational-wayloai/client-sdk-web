@@ -1,5 +1,9 @@
 import { WayloVoiceError } from './errors.js';
 
+/** Mirrors `SESSION_MODALITIES` in application packages/api/src/common/session-lifecycle.ts. */
+export const SESSION_MODALITIES = ['voice', 'text'] as const;
+export type SessionModality = (typeof SESSION_MODALITIES)[number];
+
 /** Mirrors `TurnServerResponse` in application packages/api-client/src/types.gen.ts. */
 export interface TurnServer {
   credential: string;
@@ -11,6 +15,7 @@ export interface TurnServer {
 export interface WebSessionBootstrap {
   expiresAt: string;
   livekitUrl: string;
+  modality?: SessionModality;
   participantToken: string;
   roomName: string;
   sessionId: string;

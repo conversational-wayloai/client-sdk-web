@@ -1,7 +1,7 @@
 {
   "name": "@waylovoice/client",
   "version": "0.1.1",
-  "description": "Browser SDK for voice calls with a Waylo voice agent",
+  "description": "Browser SDK for voice calls and text chats with a Waylo voice agent",
   "keywords": [
     "waylo",
     "voice",

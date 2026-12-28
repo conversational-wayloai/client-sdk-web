@@ -6,6 +6,9 @@ All notable changes to `@waylovoice/client` are listed here. The format follows 
 
 ### Added
 
+- Text chat: `start({ agentId, modality: 'text' })` talks to the same agent in writing, with no microphone prompt and no sound. Your session endpoint must forward `modality`.
+- `sendMessage(text)` sends a typed message, in a text chat or during a voice call. It rejects with the new `MESSAGE_FAILED` code when the message can't be delivered.
+- `transcript` lines can carry `order`, the line's place in a text chat, and `failed`, for a typed message that didn't reach the agent.
 - `end.reason` covers every Waylo API end reason. `brain_error` (the agent's own bot failed), `client_end` and `disclosure_failed` used to be dropped, leaving `reason` unset.
 
 ### Changed

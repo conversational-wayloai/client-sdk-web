@@ -59,7 +59,11 @@ export class AgentCalls {
       this.#signal.throwIfAborted();
 
       try {
-        await abortable(this.#perform(method, payload), this.#signal);
+        // LiveKit waits up to 15 s for an answer: the last try must not outlast the deadline.
+        await within(
+          abortable(this.#perform(method, payload), this.#signal),
+          giveUpAt - Date.now(),
+        );
 
         return;
       } catch (error) {
@@ -67,7 +71,7 @@ export class AgentCalls {
         const isFinal =
           error instanceof WayloVoiceError || FINAL_CODES.has((error as { code?: unknown }).code);
 
-        if (isFinal || Date.now() >= giveUpAt) throw error;
+        if (isFinal || Date.now() + RETRY_MS >= giveUpAt) throw error;
       }
 
       await abortable(new Promise(resolve => setTimeout(resolve, RETRY_MS)), this.#signal);
@@ -88,6 +92,15 @@ export class AgentCalls {
     if (!agent) throw new Error('No agent in the room.');
     await localParticipant.performRpc({ destinationIdentity: agent.identity, method, payload });
   }
+}
+
+function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('The agent did not answer in time.')), ms);
+  });
+
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 // crypto.randomUUID() exists only on HTTPS and localhost.

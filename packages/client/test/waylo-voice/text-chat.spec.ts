@@ -278,6 +278,46 @@ describe('sendMessage()', () => {
     expect(sentTexts(chat).at(-1)).toBe('next');
   });
 
+  it('gives up after a minute though the last try was never answered', async () => {
+    const chat = await liveChat();
+
+    behavior.rpc = () => new Promise(() => undefined);
+    const failure = wayloVoiceErrorFrom(chat.call.sendMessage('lost'));
+    const settled = vi.fn();
+
+    failure.then(settled);
+    await vi.advanceTimersByTimeAsync(GIVE_UP_AFTER_MS - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: 'MESSAGE_FAILED' }));
+  });
+
+  it('takes a message from a listener of the first state', async () => {
+    serveSession(webSessionBootstrap({ modality: 'text' }));
+    const call = createCall();
+    let sent: Promise<void> | undefined;
+
+    calls.push(call);
+    call.on('state', () => {
+      sent ??= call.sendMessage('first');
+    });
+    await call.start(TEXT);
+    await sent;
+    expect(sentTexts({ room: lastRoom() })).toEqual(['first']);
+  });
+
+  it('sends a message before the one a transcript listener answers it with', async () => {
+    const chat = await liveChat();
+    let second: Promise<void> | undefined;
+
+    chat.call.on('transcript', ({ text }) => {
+      if (text === 'one' && !second) second = chat.call.sendMessage('two');
+    });
+    await chat.call.sendMessage('one');
+    await second;
+    expect(sentTexts(chat)).toEqual(['one', 'two']);
+  });
+
   it('counts a message the agent sent back as sent, though its answer was lost', async () => {
     const chat = await liveChat();
 

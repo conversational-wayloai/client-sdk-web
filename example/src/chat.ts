@@ -27,6 +27,7 @@ const statusText = document.querySelector<HTMLElement>('#status')!;
 const problem = document.querySelector<HTMLElement>('#problem')!;
 const box = document.querySelector<HTMLElement>('#chat')!;
 let wayloVoice: WayloVoice | undefined;
+let isStarting = false;
 
 function createDeepChat(onMessage: (text: string) => void): DeepChat {
   const chat = new DeepChat();
@@ -85,6 +86,10 @@ function sortedLines(lines: ReadonlyMap<string, WayloVoiceTranscript>) {
 }
 
 async function startChat(): Promise<void> {
+  problem.textContent = '';
+  // Before the chat box shows: from start() on, a message waits for the agent.
+  const response = await fetch('/api/example/agent');
+  const { agentId } = await response.json();
   const lines = new Map<string, WayloVoiceTranscript>();
   const call = new WayloVoice({ sessionEndpoint: '/api/waylo/session' });
   const chat = createDeepChat(text => {
@@ -94,16 +99,15 @@ async function startChat(): Promise<void> {
   });
 
   wayloVoice = call;
-  problem.textContent = '';
   box.replaceChildren(chat);
-  call.on('state', render);
+  call.on('state', state => {
+    render(state);
+    if (state.end) chat.disableSubmitButton();
+  });
   call.on('transcript', line => {
     lines.set(line.id, line);
     show(chat, sortedLines(lines));
   });
-
-  const response = await fetch('/api/example/agent');
-  const { agentId } = await response.json();
 
   await call.start({ agentId, modality: 'text' });
 }
@@ -115,8 +119,16 @@ toggle.addEventListener('click', () => {
     return;
   }
 
+  // A second click while the agent is looked up would start a second chat.
+  if (isStarting) return;
+  isStarting = true;
+
   // A failed start also ends in `state.end`, whose reason render() shows.
-  startChat().catch((error: Error) => {
-    problem.textContent = error.message;
-  });
+  startChat()
+    .catch((error: Error) => {
+      problem.textContent = error.message;
+    })
+    .finally(() => {
+      isStarting = false;
+    });
 });

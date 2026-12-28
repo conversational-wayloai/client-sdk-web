@@ -221,7 +221,12 @@ export class WayloVoice {
   async sendMessage(text: string): Promise<void> {
     const message = requireMessage(text);
 
-    if (this.#phase === 'starting') await this.#startSettled;
+    if (this.#phase === 'starting') {
+      // A listener may call this while start() is still in its first lines.
+      await Promise.resolve();
+      await this.#startSettled;
+    }
+
     const calls = this.#agentCalls;
     const lines = this.#typedLines;
 
@@ -231,10 +236,13 @@ export class WayloVoice {
 
     const id = createMessageId();
 
+    // Queued first: a listener of the line below may send a message of its own.
+    const sent = calls.sendMessage(id, message);
+
     lines.add(id, message);
 
     try {
-      await calls.sendMessage(id, message);
+      await sent;
     } catch (error) {
       if (!lines.fail(id, message)) return;
       throw isMessageFailed(error) ? error : new WayloVoiceError('MESSAGE_FAILED', error);

@@ -89,11 +89,11 @@ describe('a text chat that can’t start', () => {
   });
 
   it('cuts a message that is far too long', async () => {
-    serveSession({ visitorMessage: 'x'.repeat(2000) }, 503);
+    serveSession({ visitorMessage: '😊'.repeat(2000) }, 503);
 
     const { end } = await failedStart();
 
-    expect(end?.visitorMessage).toHaveLength(500);
+    expect(end?.visitorMessage).toBe('😊'.repeat(500));
   });
 
   it('has its own message when the endpoint can’t be reached', async () => {
@@ -224,6 +224,18 @@ describe('a text chat that has to stop', () => {
     await flush();
 
     expect(call.getState().end).toMatchObject({ status, visitorMessage: OWN.ended });
+  });
+
+  it.each([
+    ['the site’s own server ends it', DisconnectReason.PARTICIPANT_REMOVED, 'client_end'],
+    ['the visitor leaves the page', DisconnectReason.CLIENT_INITIATED, 'caller_hangup'],
+  ] as const)('is a normal end when %s', async (_label, disconnect, reason) => {
+    const { call, room } = await liveChat();
+
+    room.emit('disconnected', disconnect);
+    await flush();
+
+    expect(call.getState().end).toEqual({ reason, status: 'completed' });
   });
 
   it('gives it when the room closes and nobody says why', async () => {

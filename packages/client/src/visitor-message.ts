@@ -43,7 +43,8 @@ export function isVisitorsOwn(code: WayloVoiceErrorCode): boolean {
 export function readVisitorMessage(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
 
-  return value.trim().slice(0, MAX_LENGTH) || undefined;
+  // By character, as the Waylo API counts: cutting an emoji in half would show a broken one.
+  return [...value.trim()].slice(0, MAX_LENGTH).join('') || undefined;
 }
 
 /** The session's own messages, with the default for any it left out. */

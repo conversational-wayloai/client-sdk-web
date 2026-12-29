@@ -52,6 +52,8 @@ describe('decideDisconnect', () => {
 
   it.each([
     ['the room closes with no verdict', false, null, DisconnectReason.ROOM_DELETED, 'fail'],
+    ['the API removes the visitor', false, null, DisconnectReason.PARTICIPANT_REMOVED, 'end'],
+    ['the visitor leaves the page', false, null, DisconnectReason.CLIENT_INITIATED, 'end'],
     ['LiveKit gives no reason', false, null, undefined, 'fail'],
     ['the room closed while reconnecting', true, null, DisconnectReason.ROOM_DELETED, 'fail'],
     ['LiveKit gives up reconnecting', true, null, undefined, 'lose'],

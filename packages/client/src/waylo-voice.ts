@@ -49,6 +49,7 @@ import { RemoteAudio } from './remote-audio.js';
 import { fetchSession, type SessionHeaders, type SessionRequest } from './session-endpoint.js';
 import {
   type CallPhase,
+  chatEndReason,
   decideAgentLeft,
   decideDisconnect,
   LOST_DISCONNECT_REASONS,
@@ -1069,7 +1070,7 @@ export class WayloVoice {
         this.#startAbort?.abort(this.#isTextChat ? chatClosed(reason) : connectionFailed(reason));
         break;
       case 'end':
-        this.#end(outcome?.endReason);
+        this.#end(outcome?.endReason ?? (this.#isTextChat ? chatEndReason(reason) : undefined));
         break;
       case 'fail':
         this.#failFromOutcome(

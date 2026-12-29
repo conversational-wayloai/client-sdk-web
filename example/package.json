@@ -4,15 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --format=esm --target=es2022 --minify --outfile=dist/app.js",
-    "dev": "esbuild src/main.ts --bundle --format=esm --target=es2022 --sourcemap=inline --outfile=dist/app.js --watch",
+    "build": "esbuild app=src/main.ts chat=src/chat.ts --bundle --format=esm --target=es2022 --minify --outdir=dist",
+    "dev": "esbuild app=src/main.ts chat=src/chat.ts --bundle --format=esm --target=es2022 --sourcemap=inline --outdir=dist --watch",
     "lint": "eslint --cache --fix .",
     "typecheck": "tsc -p tsconfig.json",
     "validate": "pnpm lint",
     "start": "node --env-file=.env server.mjs"
   },
   "dependencies": {
-    "@waylovoice/client": "workspace:*"
+    "@waylovoice/client": "workspace:*",
+    "deep-chat": "^2.5.1"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

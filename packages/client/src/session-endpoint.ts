@@ -1,6 +1,10 @@
 import { abortable } from './abortable.js';
 import { WayloVoiceError, type WayloVoiceErrorCode } from './errors.js';
-import { requireSession, type WebSessionBootstrap } from './session.js';
+import { requireSession, type SessionModality, type WebSessionBootstrap } from './session.js';
+import { readVisitorMessage } from './visitor-message.js';
+
+/** Gets the `visitorMessage` a refused chat's endpoint answered with, if any. */
+export type OnVisitorMessage = (message: string | undefined) => void;
 
 /** Returns extra headers for the session endpoint request, such as `Authorization`. */
 export type SessionHeaders = () => Record<string, string> | Promise<Record<string, string>>;
@@ -8,6 +12,8 @@ export type SessionHeaders = () => Record<string, string> | Promise<Record<strin
 export interface SessionRequest {
   agentId: string;
   metadata?: Record<string, unknown>;
+  /** `text` starts a chat: no microphone and no audio. Default `voice`. */
+  modality?: SessionModality;
 }
 
 const SESSION_REQUEST_TIMEOUT_MS = 15_000;
@@ -20,16 +26,17 @@ const STATUS_ERROR_CODES: ReadonlyMap<number, WayloVoiceErrorCode> = new Map([
 
 async function postSession(
   endpoint: string,
-  { agentId, metadata }: SessionRequest,
+  { agentId, metadata, modality }: SessionRequest,
   headers: Record<string, string>,
   signal: AbortSignal,
+  onVisitorMessage: OnVisitorMessage,
 ): Promise<WebSessionBootstrap> {
   const secrets = Object.values(headers);
   let response: Response;
 
   try {
     response = await fetch(endpoint, {
-      body: JSON.stringify({ agentId, metadata }),
+      body: JSON.stringify({ agentId, metadata, modality }),
       credentials: 'same-origin',
       headers: { ...headers, 'Content-Type': 'application/json' },
       method: 'POST',
@@ -47,6 +54,11 @@ async function postSession(
     );
   }
 
+  if (!response.ok && modality === 'text') {
+    onVisitorMessage(await visitorMessageOf(response));
+    throw toChatStatusError(response.status);
+  }
+
   if (!response.ok) throw toStatusError(response.status);
 
   // The parse error can quote the body, which may hold the token; it is left out of the cause.
@@ -54,7 +66,17 @@ async function postSession(
     throw new WayloVoiceError('INVALID_SESSION');
   });
 
-  return requireSession(body);
+  const session = requireSession(body);
+
+  // A backend that drops `modality` creates a voice session, whose agent would wait to be spoken to.
+  if ((session.modality ?? 'voice') !== (modality ?? 'voice')) {
+    throw new WayloVoiceError(
+      'INVALID_SESSION',
+      new Error('The session has another modality; pass `modality` on to the Waylo API.'),
+    );
+  }
+
+  return session;
 }
 
 // headers() errors can quote a token; keep only a fixed message.
@@ -75,10 +97,24 @@ function timeoutError(): WayloVoiceError {
   );
 }
 
+// The status stays out of the cause: it could tell a visitor why the chat was refused.
+function toChatStatusError(status: number): WayloVoiceError {
+  return new WayloVoiceError(STATUS_ERROR_CODES.get(status) ?? 'CHAT_UNAVAILABLE');
+}
+
 function toStatusError(status: number): WayloVoiceError {
   const cause = Object.assign(new Error(`Session endpoint answered HTTP ${status}.`), { status });
 
   return new WayloVoiceError(STATUS_ERROR_CODES.get(status) ?? 'CONNECTION_FAILED', cause);
+}
+
+// Only this one field is read; the rest of a refusal never reaches the page.
+async function visitorMessageOf(response: Response): Promise<string | undefined> {
+  const body: unknown = await response.json().catch(() => undefined);
+
+  return typeof body === 'object' && body !== null
+    ? readVisitorMessage((body as { visitorMessage?: unknown }).visitorMessage)
+    : undefined;
 }
 
 // One request, no retry and no Idempotency-Key: retrying POST /sessions/web is the backend's job.
@@ -87,6 +123,7 @@ export async function fetchSession(
   request: SessionRequest,
   getHeaders: SessionHeaders | undefined,
   signal: AbortSignal,
+  onVisitorMessage: OnVisitorMessage = () => {},
 ): Promise<WebSessionBootstrap> {
   const headers = await resolveHeaders(getHeaders);
 
@@ -99,7 +136,7 @@ export async function fetchSession(
 
   try {
     return await abortable(
-      postSession(endpoint, request, headers, deadline.signal),
+      postSession(endpoint, request, headers, deadline.signal, onVisitorMessage),
       deadline.signal,
     );
   } finally {

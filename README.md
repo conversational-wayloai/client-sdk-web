@@ -2,7 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@waylovoice/client)](https://www.npmjs.com/package/@waylovoice/client) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/conversational-wayloai/client-sdk-web/blob/main/LICENSE)
 
-Browser SDK for voice calls with a Waylo voice agent.
+Browser SDK for voice calls and text chats with a Waylo voice agent.
 
 You add one route to your backend. It uses your API key to create a call session: a short-lived pass that lets one browser join one call. In the page, the SDK fetches that session, asks for the microphone, connects to your agent and plays its voice. It works with any front-end framework, or none.
 
@@ -40,7 +40,7 @@ app.post('/api/waylo/session', express.json(), async (request, response) => {
 
   if (!user) return response.status(401).json({ error: 'auth_required' });
 
-  const { agentId, metadata } = request.body;
+  const { agentId, metadata, modality } = request.body;
 
   // your own rule for who may use this agent
   if (!userMayUse(user, agentId)) return response.status(403).json({ error: 'access_denied' });
@@ -52,10 +52,21 @@ app.post('/api/waylo/session', express.json(), async (request, response) => {
       'Content-Type': 'application/json',
       'Idempotency-Key': `${user.id}:${crypto.randomUUID()}`,
     },
-    body: JSON.stringify({ workspaceId: WORKSPACE_ID, agentId, metadata }),
+    body: JSON.stringify({ workspaceId: WORKSPACE_ID, agentId, metadata, modality }),
   });
 
-  if (!upstream.ok) return response.status(upstream.status === 429 ? 429 : 502).end();
+  if (!upstream.ok) {
+    // For a text chat, pass on what to tell the visitor and nothing about why.
+    if (modality === 'text') {
+      const refusal = await upstream.json().catch(() => undefined);
+
+      console.error('Waylo refused the chat', upstream.status, refusal?.error?.code);
+
+      return response.status(503).json({ visitorMessage: refusal?.error?.visitorMessage });
+    }
+
+    return response.status(upstream.status === 429 ? 429 : 502).end();
+  }
 
   response.set('Cache-Control', 'no-store').type('application/json');
   response.status(200).send(await upstream.text());
@@ -99,12 +110,33 @@ Click **Talk** and allow the microphone. The stage moves from `connecting` to `s
 - You can call `stop()` at any time, even before the call connects.
 - A transcript line arrives again with the same `id` as it grows. Update that line instead of adding a new one.
 
+### Start a text chat instead
+
+People can type to the same agent and read its replies. There is no microphone prompt and no sound:
+
+```ts
+const chat = new WayloVoice({ sessionEndpoint: '/api/waylo/session' });
+
+chat.on('transcript', line => console.log(`${line.speaker}: ${line.text}`));
+
+await chat.start({ agentId: 'YOUR_AGENT_ID', modality: 'text' });
+await chat.sendMessage('What are your opening hours?');
+```
+
+- The SDK carries the messages and draws nothing, so it works with any chat UI. The [example app](https://github.com/conversational-wayloai/client-sdk-web/tree/main/example) connects it to a third-party one.
+- Your endpoint must forward `modality`, as the backend example does.
+- Your own message arrives as a `transcript` line too, so don't add it yourself. Sort lines by `line.order`; lines without one go last.
+- If the chat can't start or has to stop, show `state.end.visitorMessage`. You set the words on the agent in the Waylo dashboard. They never say why.
+- The chat catches up after a short network drop. It ends after 10 minutes without activity.
+- `sendMessage()` also works during a voice call. The agent then answers out loud.
+
 ## What you can do
 
 | Task | API | Guide |
 | --- | --- | --- |
 | Show call status | `on('state')`, `state.stage` | [Status line](https://docs.staging.app.waylovoice.ai/web-sdk/status) |
 | Show live captions | `on('transcript')` | [Captions](https://docs.staging.app.waylovoice.ai/web-sdk/captions) |
+| Send a typed message | `sendMessage()` | [Text chat](#start-a-text-chat-instead) |
 | Mute, set volume, resume audio the browser blocked | `setMuted()`, `setVolume()`, `resumeAudio()` | [Controls](https://docs.staging.app.waylovoice.ai/web-sdk/controls) |
 | Pick microphone and speaker | `WayloVoice.listDevices()`, `setMicrophoneDevice()`, `setSpeakerDevice()` | [Devices](https://docs.staging.app.waylovoice.ai/web-sdk/devices) |
 | Measure how long a call takes to start | `state.timings` | [Timings](https://docs.staging.app.waylovoice.ai/web-sdk/timings) |

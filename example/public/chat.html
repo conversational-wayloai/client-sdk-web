@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Waylo text chat example</title>
+    <link rel="icon" href="/brand/favicon.png" />
+    <style>
+      body {
+        color: #18181b;
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        max-width: 40rem;
+        margin: 3rem auto;
+        padding: 0 1rem;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        margin: 1.5rem 0 1rem;
+      }
+      button {
+        padding: 0.5rem 1rem;
+        border: 0;
+        border-radius: 0.5rem;
+        background: #1377fc;
+        color: #fff;
+        font: inherit;
+        cursor: pointer;
+      }
+      #problem {
+        color: #b91c1c;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Text chat</h1>
+    <p>
+      The chat box is <a href="https://deepchat.dev">Deep Chat</a>, a third-party component. The
+      messages and the state come from <code>@waylovoice/client</code>.
+      <a href="/">Back to the voice call</a>
+    </p>
+    <div class="bar">
+      <button id="toggle" type="button">Start chat</button>
+      <span id="status" role="status"></span>
+    </div>
+    <p id="problem" role="alert"></p>
+    <div id="chat"></div>
+    <script type="module" src="/chat.js"></script>
+  </body>
+</html>

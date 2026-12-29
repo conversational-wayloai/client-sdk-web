@@ -71,6 +71,7 @@ describe('public API', () => {
       | 'off'
       | 'on'
       | 'resumeAudio'
+      | 'sendMessage'
       | 'setMicrophoneDevice'
       | 'setMuted'
       | 'setSpeakerDevice'
@@ -80,6 +81,7 @@ describe('public API', () => {
     >();
     expectTypeOf<WayloVoice['start']>().parameters.toEqualTypeOf<[WayloVoiceStartOptions]>();
     expectTypeOf<WayloVoice['start']>().returns.toEqualTypeOf<Promise<void>>();
+    expectTypeOf<WayloVoice['sendMessage']>().toEqualTypeOf<(text: string) => Promise<void>>();
     expectTypeOf<WayloVoice['stop']>().parameters.toEqualTypeOf<[]>();
     expectTypeOf<WayloVoice['stop']>().returns.toEqualTypeOf<Promise<void>>();
     expectTypeOf<WayloVoice>().not.toHaveProperty('dispose');
@@ -153,10 +155,11 @@ describe('public API', () => {
     expectTypeOf<WayloVoiceOptions['headers']>().toEqualTypeOf<SessionHeaders | undefined>();
   });
 
-  it('WayloVoiceStartOptions is an agent id and optional metadata', () => {
+  it('WayloVoiceStartOptions is an agent id, optional metadata and optional modality', () => {
     expectTypeOf<WayloVoiceStartOptions>().toEqualTypeOf<{
       agentId: string;
       metadata?: Record<string, unknown>;
+      modality?: 'text' | 'voice';
     }>();
   });
 
@@ -178,10 +181,12 @@ describe('public API', () => {
       | 'ALREADY_STARTED'
       | 'AUTH_REQUIRED'
       | 'CANCELLED'
+      | 'CHAT_UNAVAILABLE'
       | 'CONNECTION_FAILED'
       | 'CONNECTION_LOST'
       | 'INVALID_SESSION'
       | 'LIMIT_REACHED'
+      | 'MESSAGE_FAILED'
       | 'MICROPHONE_DENIED'
       | 'MICROPHONE_IN_USE'
       | 'MICROPHONE_UNAVAILABLE'
@@ -229,6 +234,7 @@ describe('public API', () => {
 
     if (end.status === 'failed') expectTypeOf(end.error).toEqualTypeOf<WayloVoiceError>();
     else expectTypeOf(end).not.toHaveProperty('error');
+    expectTypeOf(end.visitorMessage).toEqualTypeOf<string | undefined>();
   });
 
   it('on() and off() are typed per event', () => {
@@ -255,10 +261,12 @@ describe('public API', () => {
     expectTypeOf(subscribe).returns.toEqualTypeOf<() => void>();
   });
 
-  it('WayloVoiceTranscript is an id, a speaker, the whole text and a final flag', () => {
+  it('WayloVoiceTranscript is an id, a speaker, the whole text and where it stands', () => {
     expectTypeOf<WayloVoiceTranscript>().toEqualTypeOf<{
+      readonly failed?: true;
       readonly final: boolean;
       readonly id: string;
+      readonly order?: number;
       readonly speaker: 'agent' | 'user';
       readonly text: string;
     }>();

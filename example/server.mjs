@@ -22,6 +22,8 @@ let lastSetupError;
 const FILES = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['dist/app.js', 'text/javascript; charset=utf-8'],
+  '/chat': ['public/chat.html', 'text/html; charset=utf-8'],
+  '/chat.js': ['dist/chat.js', 'text/javascript; charset=utf-8'],
   '/brand/favicon.png': ['public/brand/favicon.png', 'image/png'],
   '/brand/logo.svg': ['public/brand/logo.svg', 'image/svg+xml'],
 };
@@ -34,15 +36,15 @@ if (missing.length > 0) {
   throw new Error(`Missing ${missing.join(', ')}. Copy .env.example to .env and fill it in.`);
 }
 
-function apiErrorCode(body) {
+function apiError(body) {
   try {
-    return JSON.parse(body.toString()).error?.code ?? 'unknown_error';
+    return JSON.parse(body.toString()).error ?? {};
   } catch {
-    return 'unknown_error';
+    return {};
   }
 }
 
-async function createWebSession(agentId, metadata) {
+async function createWebSession({ agentId, metadata, modality }) {
   try {
     const upstream = await fetch(`${WAYLO_API_URL}/sessions/web`, {
       method: 'POST',
@@ -50,14 +52,16 @@ async function createWebSession(agentId, metadata) {
         Authorization: `Bearer ${WAYLO_API_KEY}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ workspaceId: WORKSPACE_ID, agentId, metadata }),
+      body: JSON.stringify({ workspaceId: WORKSPACE_ID, agentId, metadata, modality }),
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     const body = Buffer.from(await upstream.arrayBuffer());
 
     if (!upstream.ok) {
-      console.error(`Waylo API returned ${upstream.status} ${apiErrorCode(body)}`);
+      console.error(
+        `Waylo API returned ${upstream.status} ${apiError(body).code ?? 'unknown_error'}`,
+      );
     }
 
     return { body, status: upstream.status };
@@ -130,7 +134,8 @@ async function session(request, response) {
     !isPlainObject(body) ||
     typeof body.agentId !== 'string' ||
     body.agentId.trim() === '' ||
-    (body.metadata !== undefined && !isPlainObject(body.metadata))
+    (body.metadata !== undefined && !isPlainObject(body.metadata)) ||
+    !['text', undefined, 'voice'].includes(body.modality)
   ) {
     sendJson(response, 400, { error: 'invalid_request' });
 
@@ -143,7 +148,18 @@ async function session(request, response) {
     return;
   }
 
-  const upstream = await createWebSession(body.agentId, body.metadata);
+  const upstream = await createWebSession(body);
+  const isRefused = upstream.error || upstream.status < 200 || upstream.status > 299;
+
+  // One answer for every refused chat, with what to tell the visitor. The terminal says why; the
+  // browser must not.
+  if (isRefused && body.modality === 'text') {
+    const visitorMessage = upstream.body && apiError(upstream.body).visitorMessage;
+
+    sendJson(response, 503, { error: 'chat_unavailable', visitorMessage });
+
+    return;
+  }
 
   if (upstream.error) {
     sendSetupError(response, upstream.error === 'api_timeout' ? 504 : 502, {
@@ -160,7 +176,7 @@ async function session(request, response) {
   }
 
   // A Waylo 401 or 403 is about this server's key, not the visitor's login; never pass it on as is.
-  if (upstream.status < 200 || upstream.status > 299) {
+  if (isRefused) {
     sendSetupError(response, 502, { error: 'api_error', upstreamStatus: upstream.status });
 
     return;

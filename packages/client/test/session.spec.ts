@@ -15,10 +15,12 @@ import { TEST_TURN_SERVER, webSessionBootstrap } from './__setup__/fixtures.js';
 const BOOTSTRAP_FIELDS: Record<keyof WebSessionBootstrap, true> = {
   expiresAt: true,
   livekitUrl: true,
+  modality: true,
   participantToken: true,
   roomName: true,
   sessionId: true,
   turn: true,
+  visitorMessages: true,
   workspaceId: true,
 };
 const TURN_FIELDS: Record<keyof TurnServer, true> = {
@@ -32,10 +34,12 @@ describe('WebSessionBootstrap', () => {
     expect(Object.keys(BOOTSTRAP_FIELDS)).toEqual([
       'expiresAt',
       'livekitUrl',
+      'modality',
       'participantToken',
       'roomName',
       'sessionId',
       'turn',
+      'visitorMessages',
       'workspaceId',
     ]);
     expect(Object.keys(TURN_FIELDS)).toEqual(['credential', 'urls', 'username']);

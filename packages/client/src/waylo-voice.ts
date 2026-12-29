@@ -43,18 +43,21 @@ import {
   toMicrophoneError,
   toWayloVoiceError,
 } from './livekit-errors.js';
+import { AgentCalls, createMessageId, requireMessage } from './messages.js';
 import { MicrophoneLevel } from './microphone-level.js';
 import { RemoteAudio } from './remote-audio.js';
 import { fetchSession, type SessionHeaders, type SessionRequest } from './session-endpoint.js';
 import {
   type CallPhase,
+  chatEndReason,
   decideAgentLeft,
   decideDisconnect,
+  LOST_DISCONNECT_REASONS,
   readSessionOutcome,
   type SessionEndReason,
   type SessionOutcome,
 } from './session-outcome.js';
-import { isSessionExpired, type WebSessionBootstrap } from './session.js';
+import { isSessionExpired, SESSION_MODALITIES, type WebSessionBootstrap } from './session.js';
 import {
   INITIAL_STATE,
   mergeState,
@@ -71,7 +74,14 @@ import {
   worseNetwork,
 } from './state.js';
 import { agentStepsReached, CallTimer, type TimingStep } from './timings.js';
-import { listenToTranscripts, TRANSCRIPTION_TOPIC } from './transcripts.js';
+import { listenToTranscripts, TRANSCRIPTION_TOPIC, type TypedLines } from './transcripts.js';
+import {
+  DEFAULT_VISITOR_MESSAGES,
+  isOrdinaryEnd,
+  isVisitorsOwn,
+  readVisitorMessages,
+  type VisitorMessages,
+} from './visitor-message.js';
 
 interface CallInspection {
   readonly error: WayloVoiceError | undefined;
@@ -105,10 +115,11 @@ const AGENT_LEFT = 'Agent left the room unexpectedly.';
 const ROOM_DISCONNECTED = 'Room disconnected.';
 const NO_AGENT_AFTER_RECONNECT = 'No agent in the room after reconnecting.';
 const RECONNECTING_TOO_LONG = 'Reconnecting took too long.';
+const NOT_LIVE = 'The call has not started or has ended.';
 
 let inspectInternals: (call: WayloVoice) => CallInspection;
 
-/** One single-use voice call. Safe to create on page load. */
+/** One single-use voice call or text chat. Safe to create on page load. */
 export class WayloVoice {
   static {
     inspectInternals = call => ({
@@ -129,7 +140,8 @@ export class WayloVoice {
   readonly #microphoneLevel = new MicrophoneLevel();
   readonly #phaseEvents = new Emitter<PhaseEvents>();
   readonly #events = new Emitter<WayloVoiceEvents>();
-  readonly #transcriptAbort = new AbortController();
+  // Aborted when the room is released; ends open transcript streams and unsent messages.
+  readonly #releaseAbort = new AbortController();
   readonly #cleanups: (() => void)[] = [];
   readonly #timer = new CallTimer();
   #deviceChanges: Promise<void> = Promise.resolve();
@@ -143,10 +155,16 @@ export class WayloVoice {
   #closed = false;
   #muted = false;
   #isMicrophoneMissing = false;
+  #isTextChat = false;
+  #visitorMessages: VisitorMessages = DEFAULT_VISITOR_MESSAGES;
+  /** What the session endpoint said when it refused a chat. */
+  #refusalMessage: string | undefined;
   #hasAgentSpoken = false;
   #error: WayloVoiceError | undefined;
   #room: Room | undefined;
   #agent: RemoteParticipant | undefined;
+  #agentCalls: AgentCalls | undefined;
+  #typedLines: TypedLines | undefined;
   #outcome: SessionOutcome | null = null;
   #isConnected = false;
   #isReconnecting = false;
@@ -173,7 +191,10 @@ export class WayloVoice {
     this.#agentTimeoutMs = requireAgentTimeoutMs(options.agentTimeoutMs);
   }
 
-  /** Connects and resolves once the agent is ready. Call it from a click so audio can play. */
+  /**
+   * Connects and resolves once the agent is ready. Call it from a click so audio can play. With
+   * `modality: 'text'` it starts a chat: no microphone and no audio.
+   */
   start(options: WayloVoiceStartOptions): Promise<void> {
     let request: SessionRequest;
 
@@ -184,6 +205,7 @@ export class WayloVoice {
     }
 
     if (this.#phase !== 'idle') return Promise.reject(new WayloVoiceError('ALREADY_STARTED'));
+    this.#isTextChat = request.modality === 'text';
     this.#setPhase('starting');
     const started = this.#startCall(request);
 
@@ -201,6 +223,42 @@ export class WayloVoice {
     await this.#stopOnce();
     this.#room = undefined;
     this.#agent = undefined;
+  }
+
+  /**
+   * Sends a typed message, in a text chat or during a voice call. It arrives at once as a
+   * `transcript` line and resolves when the agent has it. It is sent again after a dropped
+   * connection, and rejects with `MESSAGE_FAILED` when it can't be delivered.
+   */
+  async sendMessage(text: string): Promise<void> {
+    const message = requireMessage(text);
+
+    if (this.#phase === 'starting') {
+      // A listener may call this while start() is still in its first lines.
+      await Promise.resolve();
+      await this.#startSettled;
+    }
+
+    const calls = this.#agentCalls;
+    const lines = this.#typedLines;
+
+    if (this.#phase !== 'active' || !calls || !lines) {
+      throw new WayloVoiceError('MESSAGE_FAILED', new Error(NOT_LIVE));
+    }
+
+    const id = createMessageId();
+
+    // Queued first: a listener of the line below may send a message of its own.
+    const sent = calls.sendMessage(id, message);
+
+    lines.add(id, message);
+
+    try {
+      await sent;
+    } catch (error) {
+      if (!lines.fail(id, message)) return;
+      throw isMessageFailed(error) ? error : new WayloVoiceError('MESSAGE_FAILED', error);
+    }
   }
 
   /** The current state. A new frozen object whenever something changes. */
@@ -528,9 +586,12 @@ export class WayloVoice {
       const room = this.#createRoom();
       const requested = this.#microphoneChoice;
 
-      microphone = openMicrophone(room, requested);
-      microphone.catch((error: unknown) => startAbort.abort(error));
-      microphone.then(() => this.#markTiming('microphoneOpenMs')).catch(() => undefined);
+      if (!this.#isTextChat) {
+        microphone = openMicrophone(room, requested);
+        microphone.catch((error: unknown) => startAbort.abort(error));
+        microphone.then(() => this.#markTiming('microphoneOpenMs')).catch(() => undefined);
+      }
+
       const session = await this.#openSession(request, signal);
 
       secrets = secretsFrom(session);
@@ -539,23 +600,21 @@ export class WayloVoice {
       await this.#connect(room, session, signal, secrets);
       this.#isConnected = true;
       signal.throwIfAborted();
+
+      // Closed before anyone was listening for it; waiting for an agent would only time out.
+      if (this.#isTextChat && room.state === ConnectionState.Disconnected) {
+        throw chatUnavailable(undefined);
+      }
+
       this.#markTiming('connectedMs');
 
-      await this.#enableMicrophone(room, microphone, requested, signal, secrets);
-      signal.throwIfAborted();
-      this.#markTiming('microphoneReadyMs');
-      // After the mic: some browsers list speakers only once the mic is allowed.
-      await this.#queueChange(async () => {
-        await this.#applySpeaker(room);
-        await this.#readSystemDefaults();
-      });
-
-      this.#attachSubscribedAudio(room);
+      if (microphone) await this.#startAudio(room, microphone, requested, signal, secrets);
       this.#agent = await waitForAgent(room, this.#agentTimeoutMs, signal);
       signal.throwIfAborted();
 
       this.#syncAgent(room);
       this.#setPhase('active');
+      if (this.#isTextChat) this.#catchUp();
     } catch (error) {
       microphone?.then(track => track.stop()).catch(() => undefined);
       throw await this.#startFailure(error, signal, secrets);
@@ -567,11 +626,31 @@ export class WayloVoice {
     const room = new Room({ adaptiveStream: false, dynacast: false });
 
     this.#room = room;
+    this.#agentCalls = new AgentCalls(room, this.#releaseAbort.signal);
     // Before any await, so it still counts as the click gesture for autoplay.
-    room.startAudio().catch(() => undefined);
+    if (!this.#isTextChat) room.startAudio().catch(() => undefined);
     this.#listenToRoom(room);
 
     return room;
+  }
+
+  async #startAudio(
+    room: Room,
+    microphone: Promise<LocalTrack>,
+    requested: string | undefined,
+    signal: AbortSignal,
+    secrets: readonly string[],
+  ): Promise<void> {
+    await this.#enableMicrophone(room, microphone, requested, signal, secrets);
+    signal.throwIfAborted();
+    this.#markTiming('microphoneReadyMs');
+    // After the mic: some browsers list speakers only once the mic is allowed.
+    await this.#queueChange(async () => {
+      await this.#applySpeaker(room);
+      await this.#readSystemDefaults();
+    });
+
+    this.#attachSubscribedAudio(room);
   }
 
   // LiveKit only logs a speaker it can't use; a gone one falls back to the default, like the mic.
@@ -590,10 +669,13 @@ export class WayloVoice {
 
   async #openSession(request: SessionRequest, signal: AbortSignal): Promise<WebSessionBootstrap> {
     const session = await abortable(
-      fetchSession(this.#sessionEndpoint, request, this.#headers, signal),
+      fetchSession(this.#sessionEndpoint, request, this.#headers, signal, message => {
+        this.#refusalMessage = message;
+      }),
       signal,
     );
 
+    this.#visitorMessages = readVisitorMessages(session.visitorMessages);
     if (isSessionExpired(session)) throw new WayloVoiceError('SESSION_EXPIRED');
     if (typeof session.sessionId === 'string') this.#updateState({ sessionId: session.sessionId });
 
@@ -625,6 +707,8 @@ export class WayloVoice {
     const options: RoomConnectOptions = session.turn
       ? { rtcConfig: { iceServers: [session.turn], iceTransportPolicy: 'relay' } }
       : {};
+
+    if (this.#isTextChat) options.autoSubscribe = false;
 
     return abortableStep(
       room.connect(session.livekitUrl, session.participantToken, options),
@@ -714,14 +798,15 @@ export class WayloVoice {
 
   #listenToRoom(room: Room): void {
     this.#listenToTranscripts(room);
-    this.#listenToAudio(room);
     this.#listenToConnection(room);
     this.#listenToAgent(room);
+    if (this.#isTextChat) return;
+    this.#listenToAudio(room);
     this.#listenToDevices(room);
   }
 
   #listenToTranscripts(room: Room): void {
-    listenToTranscripts(room, this.#transcriptAbort.signal, {
+    this.#typedLines = listenToTranscripts(room, this.#releaseAbort.signal, {
       getSessionId: () => this.#state.sessionId,
       onError: error => this.#emitError(error),
       onTranscript: line => this.#emitTranscript(line),
@@ -758,6 +843,7 @@ export class WayloVoice {
       this.#monitor?.reconnected();
       this.#resyncMicrophone(room);
       this.#checkAgentAfterReconnect(room).catch(() => undefined);
+      if (this.#isTextChat && this.#phase === 'active') this.#catchUp();
     });
     this.#addRoomListener(room, RoomEvent.Disconnected, reason => {
       this.#cancelAgentCheck();
@@ -770,6 +856,21 @@ export class WayloVoice {
       this.#onQuality(network);
     });
     this.#cleanups.push(() => clearTimeout(this.#qualityTimer));
+  }
+
+  // Asks for every line again: the agent wrote some before this browser joined, and can't tell what
+  // a dropped connection lost.
+  #catchUp(): void {
+    this.#agentCalls
+      ?.resume()
+      .then(() => {
+        // A chat has no audio to show that data flows again; this answer does.
+        if (!this.#isReconnecting) this.#monitor?.reconnected();
+      })
+      .catch((error: unknown) => {
+        if (this.#releaseAbort.signal.aborted) return;
+        this.#emitError(new WayloVoiceError('TRANSCRIPT_FAILED', error));
+      });
   }
 
   #onQuality(network: WayloVoiceNetwork): void {
@@ -808,6 +909,14 @@ export class WayloVoice {
 
     this.#monitor = monitor;
     monitor.start();
+
+    if (this.#isTextChat) {
+      const onOnline = () => this.#catchUp();
+
+      globalThis.addEventListener('online', onOnline);
+      this.#cleanups.push(() => globalThis.removeEventListener('online', onOnline));
+    }
+
     this.#cleanups.push(() => {
       monitor.stop();
       this.#monitor = undefined;
@@ -917,7 +1026,11 @@ export class WayloVoice {
       this.#onAgentLeft(
         room,
         this.#agent,
-        new WayloVoiceError('CONNECTION_LOST', new Error(NO_AGENT_AFTER_RECONNECT)),
+        // The visitor is back online by now, so a chat doesn't blame their connection.
+        new WayloVoiceError(
+          this.#isTextChat ? 'AGENT_LEFT' : 'CONNECTION_LOST',
+          new Error(NO_AGENT_AFTER_RECONNECT),
+        ),
       );
     } finally {
       if (this.#agentCheck === check) this.#agentCheck = undefined;
@@ -946,6 +1059,7 @@ export class WayloVoice {
     const decision = decideDisconnect({
       isConnected: this.#isConnected,
       isReconnecting: this.#isReconnecting,
+      isTextChat: this.#isTextChat,
       outcome,
       phase: this.#phase,
       reason,
@@ -953,13 +1067,16 @@ export class WayloVoice {
 
     switch (decision) {
       case 'abort_start':
-        this.#startAbort?.abort(connectionFailed(reason));
+        this.#startAbort?.abort(this.#isTextChat ? chatClosed(reason) : connectionFailed(reason));
         break;
       case 'end':
-        this.#end(outcome?.endReason);
+        this.#end(outcome?.endReason ?? (this.#isTextChat ? chatEndReason(reason) : undefined));
         break;
       case 'fail':
-        this.#failFromOutcome(outcome, connectionFailed(reason));
+        this.#failFromOutcome(
+          outcome,
+          this.#isTextChat ? agentGone(reason) : connectionFailed(reason),
+        );
         break;
       case 'ignore':
         break;
@@ -973,12 +1090,13 @@ export class WayloVoice {
     this.#ending = true;
     this.#setPhase('ended');
     this.#releaseRoom()
-      .then(() => this.#close(completedEnd(reason)))
+      .then(() => this.#close(completedEnd(reason, this.#endedMessage(reason))))
       .catch(() => undefined);
   }
 
   async #fail(error: WayloVoiceError, reason?: SessionEndReason): Promise<void> {
     const wasActive = this.#phase === 'active';
+    const message = this.#failureMessage(error, wasActive);
 
     this.#error = error;
     // A failure with no promise left to reject is reported as an `error` event.
@@ -986,7 +1104,21 @@ export class WayloVoice {
     this.#ending = true;
     if (this.#isLive()) this.#setPhase('failed');
     await this.#releaseRoom();
-    this.#close(failedEnd(error, reason));
+    this.#close(failedEnd(error, reason, message));
+  }
+
+  #endedMessage(reason: SessionEndReason | undefined): string | undefined {
+    return this.#isTextChat && !isOrdinaryEnd(reason) ? this.#visitorMessages.ended : undefined;
+  }
+
+  // Unset when the visitor's own connection or login is the problem: the host words those.
+  #failureMessage({ code }: WayloVoiceError, wasActive: boolean): string | undefined {
+    if (!this.#isTextChat) return undefined;
+    if (this.#refusalMessage !== undefined) return this.#refusalMessage;
+    if (isVisitorsOwn(code)) return undefined;
+    if (wasActive) return this.#visitorMessages.ended;
+
+    return globalThis.navigator?.onLine === false ? undefined : this.#visitorMessages.unavailable;
   }
 
   #failFromOutcome(outcome: SessionOutcome | null, fallback: WayloVoiceError): Promise<void> {
@@ -1007,7 +1139,7 @@ export class WayloVoice {
     const room = this.#room;
 
     this.#cancelAgentCheck();
-    this.#transcriptAbort.abort();
+    this.#releaseAbort.abort();
     if (!room) return;
     this.#audio.clear();
     this.#microphoneLevel.clear();
@@ -1065,7 +1197,8 @@ export class WayloVoice {
 
     if (!next) return;
     this.#hasAgentSpoken ||= next.agent === 'speaking';
-    const stage = toStage(next, this.#state.stage, this.#hasAgentSpoken);
+    // Nothing is spoken in a chat, so there is no first line to wait for.
+    const stage = toStage(next, this.#state.stage, this.#hasAgentSpoken || this.#isTextChat);
 
     if (stage !== next.stage) next = Object.freeze({ ...next, stage });
 
@@ -1146,8 +1279,27 @@ async function abortableStep<T>(
   }
 }
 
-function completedEnd(reason?: SessionEndReason): WayloVoiceEnd {
-  return reason ? { reason, status: 'completed' } : { status: 'completed' };
+function agentGone(reason: DisconnectReason | undefined): WayloVoiceError {
+  return new WayloVoiceError('AGENT_LEFT', disconnectCause(ROOM_DISCONNECTED, reason));
+}
+
+// The room went away while the chat was starting: the visitor's connection, or our side.
+function chatClosed(reason: DisconnectReason | undefined): WayloVoiceError {
+  return reason !== undefined && LOST_DISCONNECT_REASONS.has(reason)
+    ? connectionLost(reason)
+    : chatUnavailable(reason);
+}
+
+function chatUnavailable(reason: DisconnectReason | undefined): WayloVoiceError {
+  return new WayloVoiceError('CHAT_UNAVAILABLE', disconnectCause(ROOM_DISCONNECTED, reason));
+}
+
+function completedEnd(reason?: SessionEndReason, visitorMessage?: string): WayloVoiceEnd {
+  return {
+    status: 'completed',
+    ...(reason && { reason }),
+    ...(visitorMessage && { visitorMessage }),
+  };
 }
 
 function connectionFailed(reason: DisconnectReason | undefined): WayloVoiceError {
@@ -1178,8 +1330,21 @@ async function connectionStats(room: Room): Promise<ConnectionStats[]> {
   return stats.filter(stat => stat !== null);
 }
 
-function failedEnd(error: WayloVoiceError, reason?: SessionEndReason): WayloVoiceEnd {
-  return reason ? { error, reason, status: 'failed' } : { error, status: 'failed' };
+function failedEnd(
+  error: WayloVoiceError,
+  reason?: SessionEndReason,
+  visitorMessage?: string,
+): WayloVoiceEnd {
+  return {
+    error,
+    status: 'failed',
+    ...(reason && { reason }),
+    ...(visitorMessage && { visitorMessage }),
+  };
+}
+
+function isMessageFailed(error: unknown): error is WayloVoiceError {
+  return error instanceof WayloVoiceError && error.code === 'MESSAGE_FAILED';
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -1264,6 +1429,10 @@ function requireStartOptions(value: WayloVoiceStartOptions | undefined): Session
 
   if (value.metadata !== undefined && !isPlainObject(value.metadata)) {
     throw new RangeError('metadata must be a plain object.');
+  }
+
+  if (value.modality !== undefined && !SESSION_MODALITIES.includes(value.modality)) {
+    throw new RangeError("modality must be 'voice' or 'text'.");
   }
 
   return value;

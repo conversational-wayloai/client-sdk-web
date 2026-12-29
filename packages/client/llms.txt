@@ -1,12 +1,12 @@
 # @waylovoice/client
 
-> Browser SDK for voice calls with a Waylo voice agent. The web page names the agent; the SDK asks the site's own backend for a call session, joins the call, turns on the microphone, plays the agent's voice and reports state, captions, errors, devices and timings. Framework-free TypeScript; works with any front end.
+> Browser SDK for voice calls and text chats with a Waylo voice agent. The web page names the agent; the SDK asks the site's own backend for a session, joins it, turns on the microphone, plays the agent's voice and reports state, captions, errors, devices and timings. A text chat uses the same class and events with no microphone and no sound (see Text chat). Framework-free TypeScript; works with any front end.
 
 Rules an assistant must follow:
 
 - A Waylo API key (`sk_waylo_…`) never goes to the browser. The site's backend holds it and serves a session endpoint; the page only gives the SDK that endpoint's URL.
 - The session endpoint must be on the same origin as the page.
-- One `WayloVoice` instance is one call. Create a new one for every call, with its own listeners.
+- One `WayloVoice` instance is one call or one chat. Create a new one for each, with its own listeners.
 - Call `start()` from a click handler, before any `await`, so the browser lets the agent's audio play.
 - The package is ESM with TypeScript types included.
 - Decide on `error.code`, never on `error.message`.
@@ -23,9 +23,10 @@ The page code needs a bundler (Vite, esbuild, webpack…) to resolve the import.
 
 One route on the site's backend. It checks the site's own login, then calls the Waylo API with the API key and returns the response body unchanged.
 
-- The SDK sends `POST {sessionEndpoint}` with JSON `{ "agentId": string, "metadata"?: object }` and the site's cookies.
+- The SDK sends `POST {sessionEndpoint}` with JSON `{ "agentId": string, "metadata"?: object, "modality"?: "voice" | "text" }` and the site's cookies.
 - Answer `200` with the body of `POST {WAYLO_API_URL}/sessions/web` and `Cache-Control: no-store`; `401` when not logged in; `403` when the visitor may not use the agent; `429` when rate limited. Never redirect.
-- The Waylo request: `POST {WAYLO_API_URL}/sessions/web`, headers `Authorization: Bearer {WAYLO_API_KEY}` and `Content-Type: application/json`, body `{ "workspaceId", "agentId", "metadata"? }`. The key needs the `sessions:write` scope.
+- When the Waylo API refuses a text chat, answer `503` with `{ "visitorMessage": error.visitorMessage }` from its body, whatever its status was. The visitor's browser must not learn the status, `error.reason` or `error.message`: they say why.
+- The Waylo request: `POST {WAYLO_API_URL}/sessions/web`, headers `Authorization: Bearer {WAYLO_API_KEY}` and `Content-Type: application/json`, body `{ "workspaceId", "agentId", "metadata"?, "modality"? }`. Forward `modality`: without it a chat gets a voice session and `start()` rejects with `INVALID_SESSION`. The key needs the `sessions:write` scope.
 
 ```js
 // Node 18+ with Express 4. Reads WAYLO_API_URL, WAYLO_API_KEY, WORKSPACE_ID, AGENT_ID and PORT from the environment.
@@ -38,7 +39,7 @@ app.get('/api/agent', (request, response) => response.json({ agentId: process.en
 
 app.post('/api/waylo/session', express.json(), async (request, response) => {
   // Check your own login here; answer 401 when there is none.
-  const { agentId, metadata } = request.body ?? {};
+  const { agentId, metadata, modality } = request.body ?? {};
 
   if (agentId !== process.env.AGENT_ID) return response.status(403).json({ error: 'access_denied' });
 
@@ -48,11 +49,22 @@ app.post('/api/waylo/session', express.json(), async (request, response) => {
       Authorization: `Bearer ${process.env.WAYLO_API_KEY}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ workspaceId: process.env.WORKSPACE_ID, agentId, metadata }),
+    body: JSON.stringify({ workspaceId: process.env.WORKSPACE_ID, agentId, metadata, modality }),
   }).catch(() => undefined);
 
-  // A Waylo 401/403 is about your key, not the visitor: log it and answer 502.
-  if (!upstream?.ok) return response.status(upstream?.status === 429 ? 429 : 502).end();
+  if (!upstream?.ok) {
+    // For a chat, pass on what to tell the visitor and nothing about why.
+    if (modality === 'text') {
+      const refusal = await upstream?.json().catch(() => undefined);
+
+      console.error('Waylo refused the chat', upstream?.status, refusal?.error?.code);
+
+      return response.status(503).json({ visitorMessage: refusal?.error?.visitorMessage });
+    }
+
+    // A Waylo 401/403 is about your key, not the visitor: log it and answer 502.
+    return response.status(upstream?.status === 429 ? 429 : 502).end();
+  }
 
   response.set('Cache-Control', 'no-store').type('application/json');
   response.status(200).send(await upstream.text());
@@ -72,6 +84,7 @@ import {
   WayloVoiceError,
   type WayloVoiceStage,
   type WayloVoiceState,
+  type WayloVoiceTranscript,
 } from '@waylovoice/client';
 
 const AGENT_ID = 'your-agent-id'; // or load it from GET /api/agent before the click
@@ -157,8 +170,9 @@ Lifecycle: a new instance's state is `connection: 'idle'` with no `end`. `start(
 
 | Member | Does |
 | --- | --- |
-| `start({ agentId, metadata? })` | Joins the call; resolves once the agent is ready. Rejects with `WayloVoiceError`. Once per instance. |
+| `start({ agentId, metadata?, modality? })` | Joins the call; resolves once the agent is ready. `modality: 'text'` starts a text chat; default `'voice'`. Rejects with `WayloVoiceError`. Once per instance. |
 | `stop()` | Hangs up and releases everything. Safe at any time; during `start()` it makes `start()` reject with `CANCELLED`. |
+| `sendMessage(text)` | Sends a typed message, in a chat or during a voice call. Resolves when the agent has it; rejects with `MESSAGE_FAILED` when it can't be delivered. Empty text or more than 4000 characters rejects with `RangeError`. |
 | `getState()` | The current state snapshot (frozen). |
 | `getMicrophoneLevel()` | The visitor's live mic level, 0 to 1; 0 unless `state.microphone` is `'on'`. Not in `state`: poll it with `requestAnimationFrame` to draw a meter. |
 | `on(event, listener)` | Adds a listener; returns a function that removes it. |
@@ -175,7 +189,7 @@ Lifecycle: a new instance's state is `connection: 'idle'` with no `end`. `start(
 | Event | Payload |
 | --- | --- |
 | `state` | The whole state snapshot, on every change. The last one has `end`; nothing is emitted after it. |
-| `transcript` | `{ id, speaker: 'agent' \| 'user', text, final }`. Sent again as the line grows: replace the row with the same `id`. |
+| `transcript` | `{ id, speaker: 'agent' \| 'user', text, final, order?, failed? }`. Sent again as the line grows: replace the row with the same `id`. `order` is the line's place in a text chat (see Text chat); `failed: true` marks a typed message that didn't reach the agent. A typed message that is still not `final` when the chat ended was not answered. |
 | `error` | A `WayloVoiceError` for a problem after `start()` resolved, or one with no promise to reject. |
 
 ## State
@@ -193,7 +207,7 @@ Lifecycle: a new instance's state is `connection: 'idle'` with no `end`. `start(
 | `microphoneDeviceId` | The chosen microphone, or the one in use once the call has it; unset or `'default'` means the system default |
 | `speakerDeviceId` | The chosen speaker, or the one in use once the call has it; unset or `'default'` means the system default |
 | `timings` | How long each step took (see Timings) |
-| `end` | Set once at the end: `{ status: 'completed', reason? }` or `{ status: 'failed', reason?, error }` |
+| `end` | Set once at the end: `{ status: 'completed', reason?, visitorMessage? }` or `{ status: 'failed', reason?, error, visitorMessage? }`. `visitorMessage` is what to show the visitor when a text chat couldn't start or had to stop (see Text chat). |
 
 `end.reason` is one of `caller_hangup`, `caller_inactive`, `caller_goodbye`, `caller_not_joined`, `connection_lost`, `agent_end`, `disclosure_failed`, `caller_objected`, `busy`, `no_answer`, `rejected`, `cancelled`, `provider_error`, `provider_key_failed`, `brain_error`, `worker_error`, `max_duration`, `timeout`, `client_end`. `brain_error` means the agent's own bot failed to reply.
 
@@ -214,6 +228,34 @@ The SDK shows no text; map `state.stage` to words. Recommended wording (`{agent}
 | `ended` | Call ended, or the failure in `state.end` |
 
 While `state.network` is `'poor'`, also show "Your connection is weak, you may hear gaps".
+
+## Text chat
+
+`start({ agentId, modality: 'text' })` starts a chat with the same agent. The SDK never asks for the microphone and plays no sound. Everything else works as in a call: same endpoint, `stop()`, events, `state` and errors. The SDK draws nothing, so it works with any chat UI.
+
+```ts
+const lines = new Map<string, WayloVoiceTranscript>();
+const chat = new WayloVoice({ sessionEndpoint: '/api/waylo/session' });
+
+chat.on('transcript', line => {
+  lines.set(line.id, line); // the same line arrives again as it grows
+  const ordered = [...lines.values()].sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
+
+  console.log(ordered.map(({ failed, speaker, text }) => `${speaker}: ${text}${failed ? ' (not sent)' : ''}`));
+});
+chat.on('state', state => console.log(state.end?.visitorMessage ?? state.stage));
+
+await chat.start({ agentId: AGENT_ID, modality: 'text' });
+await chat.sendMessage('What are your opening hours?');
+```
+
+- `sendMessage()` emits the visitor's own line at once with `final: false`, then with `final: true` and its `order` when the agent has it. Don't add the message to the list yourself.
+- Sort by `order`, with lines that have none last. `order` is set only in a text chat.
+- `stage` is `'listening'` when it is the visitor's turn, `'thinking'` while the agent works on an answer and `'speaking'` while it writes one. `'preparing'` never shows. `microphone` stays `'off'` and `playback` `'stopped'`.
+- After a short network drop the SDK catches up: missed lines arrive, no line is lost and a repeated line keeps its `id`. A message sent meanwhile is sent again and counts once.
+- When a chat can't start or has to stop, show `state.end.visitorMessage` as it is. The agent's owner sets the words; the SDK has its own when the endpoint can't be reached. It never says why, and neither should your page: `end.error` is for your logs. When it is unset, either the chat ended normally or the visitor can act: decide on `end.error.code` (`CONNECTION_LOST`, `CONNECTION_FAILED` while offline, `AUTH_REQUIRED`, `ACCESS_DENIED`).
+- A chat with no activity for 10 minutes ends with `end.reason` `'caller_inactive'`. An ended chat can't be reopened; create a new `WayloVoice`.
+- During a voice call `sendMessage()` works too: the agent answers out loud.
 
 ## Devices
 
@@ -253,7 +295,7 @@ wayloVoice?.on('state', state => {
 
 ## Errors
 
-`WayloVoiceError` has a fixed `code`. `start()` rejects with it; later problems arrive as `error` events and in `state.end.error`.
+In a text chat, show `state.end.visitorMessage` whenever it is set, in place of the words below. `WayloVoiceError` has a fixed `code`. `start()` rejects with it; later problems arrive as `error` events and in `state.end.error`.
 
 | Code | What happened | What to tell the visitor | Try again? |
 | --- | --- | --- | --- |
@@ -262,6 +304,7 @@ wayloVoice?.on('state', state => {
 | `LIMIT_REACHED` | The session endpoint answered 429. | "Too many calls right now. Try again in a minute." | Yes, later |
 | `INVALID_SESSION` | The session endpoint's 200 body is not a Waylo session; return it unchanged. | "Something went wrong. Please try again later." | No, fix the endpoint |
 | `SESSION_EXPIRED` | The session expired or was rejected. | "Please try again." | Yes, new call |
+| `CHAT_UNAVAILABLE` | A text chat could not start: the session endpoint refused it, or the chat closed while starting. | `state.end.visitorMessage` | Later |
 | `CONNECTION_FAILED` | The endpoint failed or took over 15 s, the call could not connect, or the call server ended it with an error. | "Couldn't connect. Check your internet and try again." | Yes |
 | `CONNECTION_LOST` | The visitor's connection dropped mid-call and the call could not continue: reconnecting failed, took over 45 s, or found no agent within 5 s of reconnecting. | "Your connection dropped. Check your internet and start a new call." | Yes, new call |
 | `MICROPHONE_DENIED` | The visitor or the browser blocked the microphone. | "Allow the microphone in your browser, then try again." | After allowing it |
@@ -272,6 +315,7 @@ wayloVoice?.on('state', state => {
 | `AGENT_LEFT` | The agent left without ending the call. | "The call dropped. Start a new one." | Yes, new call |
 | `AGENT_ERROR` | The agent hit an error and ended the call; `state.end.reason` says why. | "Something went wrong. Try again." | Yes, new call |
 | `TRANSCRIPT_FAILED` | One caption line couldn't be read; the call goes on. | Nothing. | Not needed |
+| `MESSAGE_FAILED` | `sendMessage()` could not deliver the message: the call has not started or has ended, the agent refused it, or it was sent again for a minute without an answer. | "Your message wasn't sent. Try again." | Yes, while the call lasts |
 | `ALREADY_STARTED` | `start()` was called twice on one instance; a code bug. | Nothing; create a new `WayloVoice` per call. | Not needed |
 | `CANCELLED` | `stop()` was called while starting. | Nothing. | Not needed |
 
@@ -279,6 +323,8 @@ wayloVoice?.on('state', state => {
 
 - Putting the API key, or a call to the Waylo API, in browser code.
 - Reusing a `WayloVoice` for a second call (`ALREADY_STARTED`).
+- Showing `error.message`, `error.code` or `end.reason` to a visitor whose chat failed; show `end.visitorMessage`, or your own words for that `error.code` when it is unset.
+- A session endpoint that drops `modality`, so a chat gets a voice session (`INVALID_SESSION`).
 - Calling `start()` after an `await` in the click handler (audio may be blocked; handle `playback: 'blocked'`).
 - A session endpoint on another domain (the constructor throws), or one that changes the Waylo response.
 - Opening the page over plain http other than `localhost`: browsers then give no microphone.

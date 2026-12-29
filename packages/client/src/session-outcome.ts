@@ -8,6 +8,7 @@ export type DisconnectDecision = 'abort_start' | 'end' | 'fail' | 'ignore' | 'lo
 export interface DisconnectInput {
   isConnected: boolean;
   isReconnecting: boolean;
+  isTextChat: boolean;
   outcome: SessionOutcome | null;
   phase: CallPhase;
   reason: DisconnectReason | undefined;
@@ -59,6 +60,14 @@ export const LOST_DISCONNECT_REASONS: ReadonlySet<DisconnectReason> = new Set([
   DisconnectReason.STATE_MISMATCH,
 ]);
 
+/** How a chat ended normally when the agent didn't say, or undefined when it broke. */
+export function chatEndReason(reason: DisconnectReason | undefined): SessionEndReason | undefined {
+  if (reason === DisconnectReason.PARTICIPANT_REMOVED) return 'client_end';
+
+  // LiveKit leaves the room by itself when the visitor leaves the page or the phone freezes the tab.
+  return reason === DisconnectReason.CLIENT_INITIATED ? 'caller_hangup' : undefined;
+}
+
 export function decideAgentLeft(outcome: SessionOutcome | null): 'end' | 'fail' {
   return outcome?.state === 'finished' ? 'end' : 'fail';
 }
@@ -66,6 +75,7 @@ export function decideAgentLeft(outcome: SessionOutcome | null): 'end' | 'fail' 
 export function decideDisconnect({
   isConnected,
   isReconnecting,
+  isTextChat,
   outcome,
   phase,
   reason,
@@ -76,10 +86,14 @@ export function decideDisconnect({
   if (phase !== 'active') return 'ignore';
   if (outcome) return outcome.state === 'error' ? 'fail' : 'end';
 
-  // LiveKit gives up reconnecting with no reason at all.
-  if (isReconnecting || (reason !== undefined && LOST_DISCONNECT_REASONS.has(reason))) {
-    return 'lose';
-  }
+  // LiveKit gives up reconnecting with no reason at all. With one, the server closed the room
+  // meanwhile, which a chat tells apart from the visitor's own connection.
+  if (isReconnecting && (reason === undefined || !isTextChat)) return 'lose';
+  if (reason !== undefined && LOST_DISCONNECT_REASONS.has(reason)) return 'lose';
+
+  // Someone always says how a chat ended: the agent, or the Waylo API by removing the visitor when
+  // the site's own server ends it. A room that just closes means neither could.
+  if (isTextChat) return chatEndReason(reason) ? 'end' : 'fail';
 
   return reason !== undefined && ERROR_DISCONNECT_REASONS.has(reason) ? 'fail' : 'end';
 }

@@ -40,6 +40,7 @@ describe('decideDisconnect', () => {
       const decision: DisconnectDecision = decideDisconnect({
         isConnected,
         isReconnecting,
+        isTextChat: false,
         outcome,
         phase: phase as CallPhase,
         reason,
@@ -48,6 +49,30 @@ describe('decideDisconnect', () => {
       expect(decision).toBe(expected);
     },
   );
+
+  it.each([
+    ['the room closes with no verdict', false, null, DisconnectReason.ROOM_DELETED, 'fail'],
+    ['the API removes the visitor', false, null, DisconnectReason.PARTICIPANT_REMOVED, 'end'],
+    ['the visitor leaves the page', false, null, DisconnectReason.CLIENT_INITIATED, 'end'],
+    ['LiveKit gives no reason', false, null, undefined, 'fail'],
+    ['the room closed while reconnecting', true, null, DisconnectReason.ROOM_DELETED, 'fail'],
+    ['LiveKit gives up reconnecting', true, null, undefined, 'lose'],
+    ['the connection dies', false, null, DisconnectReason.SIGNAL_CLOSE, 'lose'],
+    ['the connection dies while reconnecting', true, null, DisconnectReason.SIGNAL_CLOSE, 'lose'],
+    ['the agent ended it', false, FINISHED, DisconnectReason.ROOM_DELETED, 'end'],
+    ['the agent failed', false, FAILED, DisconnectReason.ROOM_DELETED, 'fail'],
+  ] as const)('in a text chat, when %s', (_label, isReconnecting, outcome, reason, expected) => {
+    expect(
+      decideDisconnect({
+        isConnected: true,
+        isReconnecting,
+        isTextChat: true,
+        outcome,
+        phase: 'active',
+        reason,
+      }),
+    ).toBe(expected);
+  });
 });
 
 describe('decideAgentLeft', () => {

@@ -6,6 +6,7 @@ import {
   createLocalParticipant,
   createRemoteParticipant,
   type FakeRemoteParticipant,
+  type RpcCall,
 } from './fake-media.js';
 
 // This module backs the livekit-client mock, so it reads the real enum to avoid a cycle.
@@ -40,6 +41,7 @@ export const behavior = {
     _exact: boolean,
   ): Promise<boolean | void> => Promise.resolve(),
   microphone: (_deviceId: string): Promise<boolean | void> => Promise.resolve(),
+  rpc: (_call: RpcCall): Promise<string> => Promise.resolve(''),
   agent: 'present' as 'present' | 'later',
   agentState: 'listening' as string | undefined,
   agentTracks: 1,
@@ -55,6 +57,7 @@ export class FakeRoom {
       this.activeDevices.set('audioinput', deviceId);
       this.emit('activeDeviceChanged', 'audioinput', deviceId);
     },
+    call => behavior.rpc(call),
   );
 
   state: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' = 'disconnected';
@@ -234,6 +237,7 @@ export function resetBehavior(): void {
   behavior.switchDevice = () => Promise.resolve();
   behavior.connect = () => Promise.resolve();
   behavior.microphone = () => Promise.resolve();
+  behavior.rpc = () => Promise.resolve('');
   behavior.agent = 'present';
   behavior.agentState = 'listening';
   behavior.agentTracks = 1;

@@ -1,5 +1,6 @@
 import {
   WayloVoice,
+  WayloVoiceError,
   type WayloVoiceStage,
   type WayloVoiceState,
   type WayloVoiceTranscript,
@@ -18,6 +19,10 @@ const STATUS: Record<WayloVoiceStage, string> = {
   thinking: 'The agent is thinking…',
 };
 
+// For a failure before the SDK starts. After that the SDK gives the text.
+const UNAVAILABLE =
+  "Chat isn't available right now. Please contact us directly and our team will help you.";
+
 interface MessageBody {
   messages: { text?: string }[];
 }
@@ -32,6 +37,7 @@ let isStarting = false;
 function createDeepChat(onMessage: (text: string) => void): DeepChat {
   const chat = new DeepChat();
 
+  chat.style.display = 'block';
   chat.style.width = '100%';
   chat.style.height = '28rem';
   chat.style.borderRadius = '0.5rem';
@@ -132,9 +138,12 @@ toggle.addEventListener('click', () => {
   if (isStarting) return;
   isStarting = true;
 
-  // A failed start also ends in `state.end`, which render() words for the visitor.
   startChat()
-    .catch((error: unknown) => console.warn(error))
+    .catch((error: unknown) => {
+      console.warn(error);
+      // A failed start() ends in `state.end`, which render() words. The lookup before it doesn't.
+      if (!(error instanceof WayloVoiceError)) problem.textContent = UNAVAILABLE;
+    })
     .finally(() => {
       isStarting = false;
     });

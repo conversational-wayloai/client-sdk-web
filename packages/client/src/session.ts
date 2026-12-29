@@ -20,6 +20,8 @@ export interface WebSessionBootstrap {
   roomName: string;
   sessionId: string;
   turn?: TurnServer;
+  /** Text chats only. */
+  visitorMessages?: { ended: string; unavailable: string };
   workspaceId: string;
 }
 

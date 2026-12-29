@@ -36,11 +36,11 @@ if (missing.length > 0) {
   throw new Error(`Missing ${missing.join(', ')}. Copy .env.example to .env and fill it in.`);
 }
 
-function apiErrorCode(body) {
+function apiError(body) {
   try {
-    return JSON.parse(body.toString()).error?.code ?? 'unknown_error';
+    return JSON.parse(body.toString()).error ?? {};
   } catch {
-    return 'unknown_error';
+    return {};
   }
 }
 
@@ -59,7 +59,9 @@ async function createWebSession({ agentId, metadata, modality }) {
     const body = Buffer.from(await upstream.arrayBuffer());
 
     if (!upstream.ok) {
-      console.error(`Waylo API returned ${upstream.status} ${apiErrorCode(body)}`);
+      console.error(
+        `Waylo API returned ${upstream.status} ${apiError(body).code ?? 'unknown_error'}`,
+      );
     }
 
     return { body, status: upstream.status };
@@ -147,6 +149,17 @@ async function session(request, response) {
   }
 
   const upstream = await createWebSession(body);
+  const isRefused = upstream.error || upstream.status < 200 || upstream.status > 299;
+
+  // One answer for every refused chat, with what to tell the visitor. The terminal says why; the
+  // browser must not.
+  if (isRefused && body.modality === 'text') {
+    const visitorMessage = upstream.body && apiError(upstream.body).visitorMessage;
+
+    sendJson(response, 503, { error: 'chat_unavailable', visitorMessage });
+
+    return;
+  }
 
   if (upstream.error) {
     sendSetupError(response, upstream.error === 'api_timeout' ? 504 : 502, {
@@ -163,7 +176,7 @@ async function session(request, response) {
   }
 
   // A Waylo 401 or 403 is about this server's key, not the visitor's login; never pass it on as is.
-  if (upstream.status < 200 || upstream.status > 299) {
+  if (isRefused) {
     sendSetupError(response, 502, { error: 'api_error', upstreamStatus: upstream.status });
 
     return;

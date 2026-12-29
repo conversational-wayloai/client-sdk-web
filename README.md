@@ -55,7 +55,16 @@ app.post('/api/waylo/session', express.json(), async (request, response) => {
     body: JSON.stringify({ workspaceId: WORKSPACE_ID, agentId, metadata, modality }),
   });
 
-  if (!upstream.ok) return response.status(upstream.status === 429 ? 429 : 502).end();
+  if (!upstream.ok) {
+    // For a text chat, pass on what to tell the visitor and nothing about why.
+    if (modality === 'text') {
+      const refusal = await upstream.json().catch(() => undefined);
+
+      return response.status(503).json({ visitorMessage: refusal?.error?.visitorMessage });
+    }
+
+    return response.status(upstream.status === 429 ? 429 : 502).end();
+  }
 
   response.set('Cache-Control', 'no-store').type('application/json');
   response.status(200).send(await upstream.text());
@@ -115,6 +124,7 @@ await chat.sendMessage('What are your opening hours?');
 - The SDK carries the messages and draws nothing, so it works with any chat UI. The [example app](https://github.com/conversational-wayloai/client-sdk-web/tree/main/example) connects it to a third-party one.
 - Your endpoint must forward `modality`, as the backend example does.
 - Your own message arrives as a `transcript` line too, so don't add it yourself. Sort lines by `line.order`; lines without one go last.
+- If the chat can't start or has to stop, show `state.end.visitorMessage`. You set the words on the agent in the Waylo dashboard. They never say why.
 - The chat catches up after a short network drop. It ends after 10 minutes without activity.
 - `sendMessage()` also works during a voice call. The agent then answers out loud.
 

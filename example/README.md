@@ -68,7 +68,8 @@ Open http://127.0.0.1:5190/chat. It connects the SDK to [Deep Chat](https://deep
 1. Click **Start chat**. The agent's greeting appears. The browser never asks for the microphone.
 2. Type a message. The status shows **The agent is thinking…**, then **The agent is writing…** as the reply grows.
 3. Turn Wi-Fi off, send a message and turn it on again. The message is delivered once and the reply follows.
-4. Click **End chat**, or say goodbye. The status shows how the chat ended.
+4. Click **End chat**, or say goodbye.
+5. Stop the server and click **Start chat**, or use an agent that is switched off. The page shows what to tell a visitor when chat can't work, and never why; the terminal says why. Your own words are set on the agent, under **Advanced**.
 
 To use another chat UI, replace `createDeepChat()` and `show()` in `src/chat.ts`.
 
@@ -79,8 +80,8 @@ The event log on the voice page numbers each call, so a late event from an old c
 | Route | Does |
 | --- | --- |
 | `GET /api/example/agent` | Returns `{ agentId }`. The agent id is not secret. |
-| `POST /api/waylo/session` | The session endpoint. `403` for any agent other than `AGENT_ID`, otherwise calls `POST /sessions/web` with the API key and returns the body unchanged with `Cache-Control: no-store`. |
-| `GET /api/example/setup-error` | Returns the last `502` / `504` body with its developer `hint`, which the page shows under a failed call. Never the key or token. |
+| `POST /api/waylo/session` | The session endpoint. `403` for any agent other than `AGENT_ID`, otherwise calls `POST /sessions/web` with the API key and returns the body unchanged with `Cache-Control: no-store`. A refused text chat always answers `503` with the `visitorMessage` to show. |
+| `GET /api/example/setup-error` | Returns the last `502` / `504` body with its developer `hint`, which the page shows under a failed call. Never the key or token, and nothing about a refused text chat. |
 
 The example has no login. A real app checks its own user's login and access to the agent at the marked spot in `server.mjs`.
 
@@ -97,6 +98,7 @@ Errors from the session endpoint (`POST /api/waylo/session`):
 | 500 | `internal_error` | Check the server terminal. |
 | 502 | `api_error` | The Waylo API refused the request. The body's `upstreamStatus` and `hint`, and the terminal, say why. |
 | 502 | `api_unreachable` | Check `WAYLO_API_URL` and your network. The terminal shows the cause. |
+| 503 | `chat_unavailable` | The Waylo API refused a text chat or did not answer. Only the terminal says why. |
 | 504 | `api_timeout` | The Waylo API did not answer within 10 seconds. Try again. |
 
 Waylo API errors the terminal can show:
@@ -116,6 +118,7 @@ Errors from the SDK (`WayloVoiceError.code`):
 | `LIMIT_REACHED` | The session endpoint answered `429`. Wait and try again. |
 | `INVALID_SESSION` | Check that `/api/waylo/session` returns the Waylo API response unchanged. |
 | `SESSION_EXPIRED` | The session expired. Click **Talk** again. |
+| `CHAT_UNAVAILABLE` | A text chat could not start. Check the server terminal. |
 | `CONNECTION_FAILED` | The session endpoint failed, could not be reached or did not answer within 15 s, the call could not connect, or the call server ended it with an error. Check the server terminal and your network. |
 | `CONNECTION_LOST` | Your connection dropped mid-call and the call could not continue: reconnecting failed, took over 45 s, or found no agent within 5 s of reconnecting. Check your network and click **Talk** again. |
 | `MICROPHONE_DENIED` | Allow microphone access in the browser and try again. |

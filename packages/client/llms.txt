@@ -25,6 +25,7 @@ One route on the site's backend. It checks the site's own login, then calls the 
 
 - The SDK sends `POST {sessionEndpoint}` with JSON `{ "agentId": string, "metadata"?: object, "modality"?: "voice" | "text" }` and the site's cookies.
 - Answer `200` with the body of `POST {WAYLO_API_URL}/sessions/web` and `Cache-Control: no-store`; `401` when not logged in; `403` when the visitor may not use the agent; `429` when rate limited. Never redirect.
+- When the Waylo API refuses a text chat, answer `503` with `{ "visitorMessage": error.visitorMessage }` from its body, whatever its status was. The visitor's browser must not learn the status, `error.reason` or `error.message`: they say why.
 - The Waylo request: `POST {WAYLO_API_URL}/sessions/web`, headers `Authorization: Bearer {WAYLO_API_KEY}` and `Content-Type: application/json`, body `{ "workspaceId", "agentId", "metadata"?, "modality"? }`. Forward `modality`: without it a chat gets a voice session and `start()` rejects with `INVALID_SESSION`. The key needs the `sessions:write` scope.
 
 ```js
@@ -51,8 +52,17 @@ app.post('/api/waylo/session', express.json(), async (request, response) => {
     body: JSON.stringify({ workspaceId: process.env.WORKSPACE_ID, agentId, metadata, modality }),
   }).catch(() => undefined);
 
-  // A Waylo 401/403 is about your key, not the visitor: log it and answer 502.
-  if (!upstream?.ok) return response.status(upstream?.status === 429 ? 429 : 502).end();
+  if (!upstream?.ok) {
+    // For a chat, pass on what to tell the visitor and nothing about why.
+    if (modality === 'text') {
+      const refusal = await upstream?.json().catch(() => undefined);
+
+      return response.status(503).json({ visitorMessage: refusal?.error?.visitorMessage });
+    }
+
+    // A Waylo 401/403 is about your key, not the visitor: log it and answer 502.
+    return response.status(upstream?.status === 429 ? 429 : 502).end();
+  }
 
   response.set('Cache-Control', 'no-store').type('application/json');
   response.status(200).send(await upstream.text());
@@ -195,7 +205,7 @@ Lifecycle: a new instance's state is `connection: 'idle'` with no `end`. `start(
 | `microphoneDeviceId` | The chosen microphone, or the one in use once the call has it; unset or `'default'` means the system default |
 | `speakerDeviceId` | The chosen speaker, or the one in use once the call has it; unset or `'default'` means the system default |
 | `timings` | How long each step took (see Timings) |
-| `end` | Set once at the end: `{ status: 'completed', reason? }` or `{ status: 'failed', reason?, error }` |
+| `end` | Set once at the end: `{ status: 'completed', reason?, visitorMessage? }` or `{ status: 'failed', reason?, error, visitorMessage? }`. `visitorMessage` is what to show the visitor when a text chat couldn't start or had to stop (see Text chat). |
 
 `end.reason` is one of `caller_hangup`, `caller_inactive`, `caller_goodbye`, `caller_not_joined`, `connection_lost`, `agent_end`, `disclosure_failed`, `caller_objected`, `busy`, `no_answer`, `rejected`, `cancelled`, `provider_error`, `provider_key_failed`, `brain_error`, `worker_error`, `max_duration`, `timeout`, `client_end`. `brain_error` means the agent's own bot failed to reply.
 
@@ -231,7 +241,7 @@ chat.on('transcript', line => {
 
   console.log(ordered.map(({ failed, speaker, text }) => `${speaker}: ${text}${failed ? ' (not sent)' : ''}`));
 });
-chat.on('state', state => console.log(state.stage));
+chat.on('state', state => console.log(state.end?.visitorMessage ?? state.stage));
 
 await chat.start({ agentId: AGENT_ID, modality: 'text' });
 await chat.sendMessage('What are your opening hours?');
@@ -241,6 +251,7 @@ await chat.sendMessage('What are your opening hours?');
 - Sort by `order`, with lines that have none last. `order` is set only in a text chat.
 - `stage` is `'listening'` when it is the visitor's turn, `'thinking'` while the agent works on an answer and `'speaking'` while it writes one. `'preparing'` never shows. `microphone` stays `'off'` and `playback` `'stopped'`.
 - After a short network drop the SDK catches up: missed lines arrive, no line is lost and a repeated line keeps its `id`. A message sent meanwhile is sent again and counts once.
+- When a chat can't start or has to stop, show `state.end.visitorMessage` as it is. The agent's owner sets the words; the SDK has its own when the endpoint can't be reached. It never says why, and neither should your page: `end.error` is for your logs. When it is unset, either the chat ended normally or the visitor can act: decide on `end.error.code` (`CONNECTION_LOST`, `CONNECTION_FAILED` while offline, `AUTH_REQUIRED`, `ACCESS_DENIED`).
 - A chat with no activity for 10 minutes ends with `end.reason` `'caller_inactive'`. An ended chat can't be reopened; create a new `WayloVoice`.
 - During a voice call `sendMessage()` works too: the agent answers out loud.
 
@@ -282,7 +293,7 @@ wayloVoice?.on('state', state => {
 
 ## Errors
 
-`WayloVoiceError` has a fixed `code`. `start()` rejects with it; later problems arrive as `error` events and in `state.end.error`.
+In a text chat, show `state.end.visitorMessage` whenever it is set, in place of the words below. `WayloVoiceError` has a fixed `code`. `start()` rejects with it; later problems arrive as `error` events and in `state.end.error`.
 
 | Code | What happened | What to tell the visitor | Try again? |
 | --- | --- | --- | --- |
@@ -291,6 +302,7 @@ wayloVoice?.on('state', state => {
 | `LIMIT_REACHED` | The session endpoint answered 429. | "Too many calls right now. Try again in a minute." | Yes, later |
 | `INVALID_SESSION` | The session endpoint's 200 body is not a Waylo session; return it unchanged. | "Something went wrong. Please try again later." | No, fix the endpoint |
 | `SESSION_EXPIRED` | The session expired or was rejected. | "Please try again." | Yes, new call |
+| `CHAT_UNAVAILABLE` | A text chat could not start: the session endpoint refused it, or the chat closed while starting. | `state.end.visitorMessage` | Later |
 | `CONNECTION_FAILED` | The endpoint failed or took over 15 s, the call could not connect, or the call server ended it with an error. | "Couldn't connect. Check your internet and try again." | Yes |
 | `CONNECTION_LOST` | The visitor's connection dropped mid-call and the call could not continue: reconnecting failed, took over 45 s, or found no agent within 5 s of reconnecting. | "Your connection dropped. Check your internet and start a new call." | Yes, new call |
 | `MICROPHONE_DENIED` | The visitor or the browser blocked the microphone. | "Allow the microphone in your browser, then try again." | After allowing it |
@@ -309,6 +321,7 @@ wayloVoice?.on('state', state => {
 
 - Putting the API key, or a call to the Waylo API, in browser code.
 - Reusing a `WayloVoice` for a second call (`ALREADY_STARTED`).
+- Showing `error.message`, `error.code` or `end.reason` to a visitor whose chat failed; show `end.visitorMessage`.
 - A session endpoint that drops `modality`, so a chat gets a voice session (`INVALID_SESSION`).
 - Calling `start()` after an `await` in the click handler (audio may be blocked; handle `playback: 'blocked'`).
 - A session endpoint on another domain (the constructor throws), or one that changes the Waylo response.

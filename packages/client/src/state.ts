@@ -16,12 +16,20 @@ export type WayloVoiceEnd =
       /** Why the session ended, when the agent reported it. */
       readonly reason?: WayloVoiceEndReason;
       readonly status: 'completed';
+      /** What to show the visitor when a text chat had to stop, such as at its longest length. */
+      readonly visitorMessage?: string;
     }
   | {
       readonly error: WayloVoiceError;
       /** Why the session ended, when the agent reported it. */
       readonly reason?: WayloVoiceEndReason;
       readonly status: 'failed';
+      /**
+       * What to show the visitor when a text chat couldn't start or had to stop, in the words set on
+       * the agent. Never says why. Unset when the visitor's own connection dropped, when they have
+       * to sign in, and in voice calls: then decide on `error.code`.
+       */
+      readonly visitorMessage?: string;
     };
 
 /** Same values as the session's end reason in the Waylo API. */

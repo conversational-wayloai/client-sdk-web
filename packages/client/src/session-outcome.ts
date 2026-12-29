@@ -8,6 +8,7 @@ export type DisconnectDecision = 'abort_start' | 'end' | 'fail' | 'ignore' | 'lo
 export interface DisconnectInput {
   isConnected: boolean;
   isReconnecting: boolean;
+  isTextChat: boolean;
   outcome: SessionOutcome | null;
   phase: CallPhase;
   reason: DisconnectReason | undefined;
@@ -66,6 +67,7 @@ export function decideAgentLeft(outcome: SessionOutcome | null): 'end' | 'fail' 
 export function decideDisconnect({
   isConnected,
   isReconnecting,
+  isTextChat,
   outcome,
   phase,
   reason,
@@ -76,10 +78,13 @@ export function decideDisconnect({
   if (phase !== 'active') return 'ignore';
   if (outcome) return outcome.state === 'error' ? 'fail' : 'end';
 
-  // LiveKit gives up reconnecting with no reason at all.
-  if (isReconnecting || (reason !== undefined && LOST_DISCONNECT_REASONS.has(reason))) {
-    return 'lose';
-  }
+  // LiveKit gives up reconnecting with no reason at all. With one, the server closed the room
+  // meanwhile, which a chat tells apart from the visitor's own connection.
+  if (isReconnecting && (reason === undefined || !isTextChat)) return 'lose';
+  if (reason !== undefined && LOST_DISCONNECT_REASONS.has(reason)) return 'lose';
+
+  // The agent says how every chat ended, so a room that just closes means it couldn't.
+  if (isTextChat) return 'fail';
 
   return reason !== undefined && ERROR_DISCONNECT_REASONS.has(reason) ? 'fail' : 'end';
 }

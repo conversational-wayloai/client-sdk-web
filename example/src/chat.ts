@@ -55,9 +55,8 @@ function isLive(state: WayloVoiceState | undefined): boolean {
 
 function render(state: WayloVoiceState): void {
   toggle.textContent = isLive(state) ? 'End chat' : 'Start chat';
-  statusText.textContent = state.end?.reason
-    ? `${STATUS.ended} (${state.end.reason})`
-    : STATUS[state.stage];
+  statusText.textContent = STATUS[state.stage];
+  if (state.end) problem.textContent = visitorProblem(state.end);
 }
 
 /** Makes Deep Chat show these lines: it has one method to add a message and one to change it. */
@@ -93,8 +92,8 @@ async function startChat(): Promise<void> {
   const lines = new Map<string, WayloVoiceTranscript>();
   const call = new WayloVoice({ sessionEndpoint: '/api/waylo/session' });
   const chat = createDeepChat(text => {
-    call.sendMessage(text).catch((error: Error) => {
-      problem.textContent = error.message;
+    call.sendMessage(text).catch(() => {
+      if (isLive(call.getState())) problem.textContent = "Your message wasn't sent. Try again.";
     });
   });
 
@@ -112,6 +111,16 @@ async function startChat(): Promise<void> {
   await call.start({ agentId, modality: 'text' });
 }
 
+// What to say when it's the visitor's side that failed. Everything else has `end.visitorMessage`.
+function visitorProblem(end: NonNullable<WayloVoiceState['end']>): string {
+  if (end.visitorMessage) return end.visitorMessage;
+  if (end.status === 'completed' || end.error.code === 'CANCELLED') return '';
+  if (end.error.code === 'AUTH_REQUIRED') return 'Please sign in to chat.';
+  if (end.error.code === 'ACCESS_DENIED') return "You can't use this chat.";
+
+  return 'Your connection dropped. Check your internet and start a new chat.';
+}
+
 toggle.addEventListener('click', () => {
   if (isLive(wayloVoice?.getState())) {
     wayloVoice?.stop();
@@ -123,11 +132,9 @@ toggle.addEventListener('click', () => {
   if (isStarting) return;
   isStarting = true;
 
-  // A failed start also ends in `state.end`, whose reason render() shows.
+  // A failed start also ends in `state.end`, which render() words for the visitor.
   startChat()
-    .catch((error: Error) => {
-      problem.textContent = error.message;
-    })
+    .catch((error: unknown) => console.warn(error))
     .finally(() => {
       isStarting = false;
     });

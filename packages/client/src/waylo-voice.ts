@@ -51,6 +51,7 @@ import {
   type CallPhase,
   decideAgentLeft,
   decideDisconnect,
+  LOST_DISCONNECT_REASONS,
   readSessionOutcome,
   type SessionEndReason,
   type SessionOutcome,
@@ -73,6 +74,13 @@ import {
 } from './state.js';
 import { agentStepsReached, CallTimer, type TimingStep } from './timings.js';
 import { listenToTranscripts, TRANSCRIPTION_TOPIC, type TypedLines } from './transcripts.js';
+import {
+  DEFAULT_VISITOR_MESSAGES,
+  isOrdinaryEnd,
+  isVisitorsOwn,
+  readVisitorMessages,
+  type VisitorMessages,
+} from './visitor-message.js';
 
 interface CallInspection {
   readonly error: WayloVoiceError | undefined;
@@ -147,6 +155,9 @@ export class WayloVoice {
   #muted = false;
   #isMicrophoneMissing = false;
   #isTextChat = false;
+  #visitorMessages: VisitorMessages = DEFAULT_VISITOR_MESSAGES;
+  /** What the session endpoint said when it refused a chat. */
+  #refusalMessage: string | undefined;
   #hasAgentSpoken = false;
   #error: WayloVoiceError | undefined;
   #room: Room | undefined;
@@ -588,6 +599,12 @@ export class WayloVoice {
       await this.#connect(room, session, signal, secrets);
       this.#isConnected = true;
       signal.throwIfAborted();
+
+      // Closed before anyone was listening for it; waiting for an agent would only time out.
+      if (this.#isTextChat && room.state === ConnectionState.Disconnected) {
+        throw chatUnavailable(undefined);
+      }
+
       this.#markTiming('connectedMs');
 
       if (microphone) await this.#startAudio(room, microphone, requested, signal, secrets);
@@ -651,10 +668,13 @@ export class WayloVoice {
 
   async #openSession(request: SessionRequest, signal: AbortSignal): Promise<WebSessionBootstrap> {
     const session = await abortable(
-      fetchSession(this.#sessionEndpoint, request, this.#headers, signal),
+      fetchSession(this.#sessionEndpoint, request, this.#headers, signal, message => {
+        this.#refusalMessage = message;
+      }),
       signal,
     );
 
+    this.#visitorMessages = readVisitorMessages(session.visitorMessages);
     if (isSessionExpired(session)) throw new WayloVoiceError('SESSION_EXPIRED');
     if (typeof session.sessionId === 'string') this.#updateState({ sessionId: session.sessionId });
 
@@ -1005,7 +1025,11 @@ export class WayloVoice {
       this.#onAgentLeft(
         room,
         this.#agent,
-        new WayloVoiceError('CONNECTION_LOST', new Error(NO_AGENT_AFTER_RECONNECT)),
+        // The visitor is back online by now, so a chat doesn't blame their connection.
+        new WayloVoiceError(
+          this.#isTextChat ? 'AGENT_LEFT' : 'CONNECTION_LOST',
+          new Error(NO_AGENT_AFTER_RECONNECT),
+        ),
       );
     } finally {
       if (this.#agentCheck === check) this.#agentCheck = undefined;
@@ -1034,6 +1058,7 @@ export class WayloVoice {
     const decision = decideDisconnect({
       isConnected: this.#isConnected,
       isReconnecting: this.#isReconnecting,
+      isTextChat: this.#isTextChat,
       outcome,
       phase: this.#phase,
       reason,
@@ -1041,13 +1066,16 @@ export class WayloVoice {
 
     switch (decision) {
       case 'abort_start':
-        this.#startAbort?.abort(connectionFailed(reason));
+        this.#startAbort?.abort(this.#isTextChat ? chatClosed(reason) : connectionFailed(reason));
         break;
       case 'end':
         this.#end(outcome?.endReason);
         break;
       case 'fail':
-        this.#failFromOutcome(outcome, connectionFailed(reason));
+        this.#failFromOutcome(
+          outcome,
+          this.#isTextChat ? agentGone(reason) : connectionFailed(reason),
+        );
         break;
       case 'ignore':
         break;
@@ -1061,12 +1089,13 @@ export class WayloVoice {
     this.#ending = true;
     this.#setPhase('ended');
     this.#releaseRoom()
-      .then(() => this.#close(completedEnd(reason)))
+      .then(() => this.#close(completedEnd(reason, this.#endedMessage(reason))))
       .catch(() => undefined);
   }
 
   async #fail(error: WayloVoiceError, reason?: SessionEndReason): Promise<void> {
     const wasActive = this.#phase === 'active';
+    const message = this.#failureMessage(error, wasActive);
 
     this.#error = error;
     // A failure with no promise left to reject is reported as an `error` event.
@@ -1074,7 +1103,21 @@ export class WayloVoice {
     this.#ending = true;
     if (this.#isLive()) this.#setPhase('failed');
     await this.#releaseRoom();
-    this.#close(failedEnd(error, reason));
+    this.#close(failedEnd(error, reason, message));
+  }
+
+  #endedMessage(reason: SessionEndReason | undefined): string | undefined {
+    return this.#isTextChat && !isOrdinaryEnd(reason) ? this.#visitorMessages.ended : undefined;
+  }
+
+  // Unset when the visitor's own connection or login is the problem: the host words those.
+  #failureMessage({ code }: WayloVoiceError, wasActive: boolean): string | undefined {
+    if (!this.#isTextChat) return undefined;
+    if (this.#refusalMessage !== undefined) return this.#refusalMessage;
+    if (isVisitorsOwn(code)) return undefined;
+    if (wasActive) return this.#visitorMessages.ended;
+
+    return globalThis.navigator?.onLine === false ? undefined : this.#visitorMessages.unavailable;
   }
 
   #failFromOutcome(outcome: SessionOutcome | null, fallback: WayloVoiceError): Promise<void> {
@@ -1235,8 +1278,27 @@ async function abortableStep<T>(
   }
 }
 
-function completedEnd(reason?: SessionEndReason): WayloVoiceEnd {
-  return reason ? { reason, status: 'completed' } : { status: 'completed' };
+function agentGone(reason: DisconnectReason | undefined): WayloVoiceError {
+  return new WayloVoiceError('AGENT_LEFT', disconnectCause(ROOM_DISCONNECTED, reason));
+}
+
+// The room went away while the chat was starting: the visitor's connection, or our side.
+function chatClosed(reason: DisconnectReason | undefined): WayloVoiceError {
+  return reason !== undefined && LOST_DISCONNECT_REASONS.has(reason)
+    ? connectionLost(reason)
+    : chatUnavailable(reason);
+}
+
+function chatUnavailable(reason: DisconnectReason | undefined): WayloVoiceError {
+  return new WayloVoiceError('CHAT_UNAVAILABLE', disconnectCause(ROOM_DISCONNECTED, reason));
+}
+
+function completedEnd(reason?: SessionEndReason, visitorMessage?: string): WayloVoiceEnd {
+  return {
+    status: 'completed',
+    ...(reason && { reason }),
+    ...(visitorMessage && { visitorMessage }),
+  };
 }
 
 function connectionFailed(reason: DisconnectReason | undefined): WayloVoiceError {
@@ -1267,8 +1329,17 @@ async function connectionStats(room: Room): Promise<ConnectionStats[]> {
   return stats.filter(stat => stat !== null);
 }
 
-function failedEnd(error: WayloVoiceError, reason?: SessionEndReason): WayloVoiceEnd {
-  return reason ? { error, reason, status: 'failed' } : { error, status: 'failed' };
+function failedEnd(
+  error: WayloVoiceError,
+  reason?: SessionEndReason,
+  visitorMessage?: string,
+): WayloVoiceEnd {
+  return {
+    error,
+    status: 'failed',
+    ...(reason && { reason }),
+    ...(visitorMessage && { visitorMessage }),
+  };
 }
 
 function isMessageFailed(error: unknown): error is WayloVoiceError {

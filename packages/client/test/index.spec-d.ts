@@ -181,6 +181,7 @@ describe('public API', () => {
       | 'ALREADY_STARTED'
       | 'AUTH_REQUIRED'
       | 'CANCELLED'
+      | 'CHAT_UNAVAILABLE'
       | 'CONNECTION_FAILED'
       | 'CONNECTION_LOST'
       | 'INVALID_SESSION'
@@ -233,6 +234,7 @@ describe('public API', () => {
 
     if (end.status === 'failed') expectTypeOf(end.error).toEqualTypeOf<WayloVoiceError>();
     else expectTypeOf(end).not.toHaveProperty('error');
+    expectTypeOf(end.visitorMessage).toEqualTypeOf<string | undefined>();
   });
 
   it('on() and off() are typed per event', () => {

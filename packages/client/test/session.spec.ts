@@ -20,6 +20,7 @@ const BOOTSTRAP_FIELDS: Record<keyof WebSessionBootstrap, true> = {
   roomName: true,
   sessionId: true,
   turn: true,
+  visitorMessages: true,
   workspaceId: true,
 };
 const TURN_FIELDS: Record<keyof TurnServer, true> = {
@@ -38,6 +39,7 @@ describe('WebSessionBootstrap', () => {
       'roomName',
       'sessionId',
       'turn',
+      'visitorMessages',
       'workspaceId',
     ]);
     expect(Object.keys(TURN_FIELDS)).toEqual(['credential', 'urls', 'username']);

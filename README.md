@@ -60,6 +60,8 @@ app.post('/api/waylo/session', express.json(), async (request, response) => {
     if (modality === 'text') {
       const refusal = await upstream.json().catch(() => undefined);
 
+      console.error('Waylo refused the chat', upstream.status, refusal?.error?.code);
+
       return response.status(503).json({ visitorMessage: refusal?.error?.visitorMessage });
     }
 

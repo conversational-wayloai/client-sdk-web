@@ -57,6 +57,8 @@ app.post('/api/waylo/session', express.json(), async (request, response) => {
     if (modality === 'text') {
       const refusal = await upstream?.json().catch(() => undefined);
 
+      console.error('Waylo refused the chat', upstream?.status, refusal?.error?.code);
+
       return response.status(503).json({ visitorMessage: refusal?.error?.visitorMessage });
     }
 
@@ -321,7 +323,7 @@ In a text chat, show `state.end.visitorMessage` whenever it is set, in place of 
 
 - Putting the API key, or a call to the Waylo API, in browser code.
 - Reusing a `WayloVoice` for a second call (`ALREADY_STARTED`).
-- Showing `error.message`, `error.code` or `end.reason` to a visitor whose chat failed; show `end.visitorMessage`.
+- Showing `error.message`, `error.code` or `end.reason` to a visitor whose chat failed; show `end.visitorMessage`, or your own words for that `error.code` when it is unset.
 - A session endpoint that drops `modality`, so a chat gets a voice session (`INVALID_SESSION`).
 - Calling `start()` after an `await` in the click handler (audio may be blocked; handle `playback: 'blocked'`).
 - A session endpoint on another domain (the constructor throws), or one that changes the Waylo response.
